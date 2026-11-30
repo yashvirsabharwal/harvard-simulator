@@ -2,3 +2,7 @@ node_modules/
 dist/
 .cache/
 *.part
+dist-dev/
+tests/dist/
+media/frames/
+media/

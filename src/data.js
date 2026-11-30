@@ -24,14 +24,26 @@ export async function loadWorld(url, onProgress = () => {}) {
     const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
     bytes = new Uint8Array(await new Response(s).arrayBuffer());
   }
-  const buf = bytes.buffer;
+  return parseWorld(bytes);
+}
+
+export function parseWorld(bytes) {
+  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  bytes = new Uint8Array(buf);
   const magic = String.fromCharCode(...bytes.subarray(0, 4));
   if (magic !== 'HSW2') throw new Error('world data: bad file');
   const hl = new DataView(buf).getUint32(4, true);
   const H = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + hl)));
   const base = 8 + hl;
   const A = {};
-  for (const a of H.arrays) A[a.name] = new TYPES[a.type](buf, base + a.off, a.n);
+  for (const a of H.arrays) {
+    const T = TYPES[a.type];
+    if (a.sh) {   // undo the byte-plane shuffle
+      const k = T.BYTES_PER_ELEMENT, src = new Uint8Array(buf, base + a.off, a.n * k), out = new Uint8Array(a.n * k);
+      for (let p = 0; p < k; p++) { const o = p * a.n; for (let i = 0; i < a.n; i++) out[i * k + p] = src[o + i]; }
+      A[a.name] = new T(out.buffer);
+    } else A[a.name] = new T(buf, base + a.off, a.n);
+  }
   H.A = A;
   return H;
 }
@@ -66,9 +78,12 @@ export function hex(h) { const v = parseInt(h.slice(1), 16); return [(v >> 16) &
 // terrain: rows of int16 deltas (dm) -> Float32 metres
 export function terrain(W) {
   const t = W.ter, d = W.A.ter, h = new Float32Array(t.nx * t.nz);
-  for (let j = 0; j < t.nz; j++) {
-    let acc = 0;
-    for (let i = 0; i < t.nx; i++) { acc += d[j * t.nx + i]; h[j * t.nx + i] = acc / 10; }
+  // undo the 2-D predictor (left + up - up-left), in integer decimetres
+  const v = new Int32Array(t.nx * t.nz);
+  for (let j = 0; j < t.nz; j++) for (let i = 0; i < t.nx; i++) {
+    const k = j * t.nx + i;
+    const p = j && i ? v[k - 1] + v[k - t.nx] - v[k - t.nx - 1] : i ? v[k - 1] : j ? v[k - t.nx] : 0;
+    v[k] = p + d[k]; h[k] = v[k] / 10;
   }
   const H = (x, z) => {
     let fx = (x - t.x0) / t.d, fz = (z - t.z0) / t.d;

@@ -11,5 +11,8 @@
     "esbuild": "^0.28.2"
   },
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "trystero": "^0.22.0"
+  }
 }

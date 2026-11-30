@@ -2,7 +2,7 @@
 
 A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener, Memorial Church, Memorial Hall, the river Houses, Harvard Square, the Charles and Allston. It is an unofficial fan project and is not affiliated with Harvard University.
 
-**Total download is about 0.85 MB:** 29 KB of gzipped JavaScript, a 821 KB world file and a 3.5 KB page. There is no framework, no Three.js and no textures. For comparison, stanfordsimulator.com ships about 4 MB.
+**Total download is about 0.87 MB:** 35 KB of gzipped JavaScript, an 835 KB world file and a 4 KB page. Multiplayer adds a further 12 KB, loaded only after you press Play. There is no framework, no Three.js and no textures. For comparison, stanfordsimulator.com ships about 4 MB.
 
 ## What's in the world, and where each piece comes from
 
@@ -10,6 +10,11 @@ A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener
 |---|---:|---|
 | Building footprints, names, roof shapes | 3,882 | OpenStreetMap, plus 398 footprints only the City of Cambridge has |
 | Building **heights**: eave, ridge, roof pitch | 3,758 measured | **USGS 3DEP LiDAR 2021** (building class 6, per footprint) |
+| Stepped buildings: wings, terraces, naves, measured as separate height zones | 88 zones | LiDAR building returns, clustered by height and traced into polygons |
+| Gable ridge direction | per building | LiDAR (which way the roof falls) |
+| **Roof colours** | 3,754 | **MassGIS spring 2025 aerial photos** (15 cm, leaf-off), the median colour inside each footprint |
+| Colour of unmapped ground (yards, driveways, lots) | 8 m grid | The same 2025 photos, with roofs masked out |
+| Window rows | per building | OSM `building:levels` where tagged |
 | Towers, steeples, cupolas, chimneys, stacks | 231 | Found in the LiDAR as small patches rising above their own roof. Memorial Church is 69.8 m, Lowell 54.3 m, Eliot 41.7 m, Dunster 40.4 m |
 | Terrain (4 m grid), river surface | 487×603 | LiDAR ground (class 2) and water (class 9) returns |
 | Trees: position, height, crown width | 14,989 | LiDAR vegetation crowns (13,835), plus young trees from the city inventory |
@@ -24,6 +29,15 @@ A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener
 | Paths, roads, grass, pitches, water, place names | | OpenStreetMap |
 
 Hand-modelled on top of the data: Widener's colonnade and steps, Memorial Church's portico and steeple stages, the John Harvard statue (with the polished foot), and the house cupola colours (Lowell blue, Dunster red, Eliot white).
+
+Features:
+- **Multiplayer:** see everyone else on campus, with name tags and outfits. It's peer-to-peer over WebRTC, with Nostr relays used only to find each other, so there is no server to run and Vercel hosting is enough. There is no chat.
+- **Movement settings:** walk and run speed, jump height, gravity, fly speed, look sensitivity and field of view.
+- **Map:** zoomable and pannable vector map with roof colours, LiDAR trees and building names. A satellite layer shows the 2025 photos. Click anywhere to go there.
+- **Share links:** "Copy link to where I am" makes a link (`#@x,z,heading`) that drops a friend at the same spot.
+- **Landmark discovery:** 18 landmarks to find, with progress saved.
+- **Photo mode** (P) hides the interface.
+- **The statue:** walk up to John Harvard and press E.
 
 Live touches:
 - The sun is positioned for the **real time in Boston**.
@@ -41,6 +55,8 @@ Live touches:
 | First person | V |
 | Fly | F (Space up, C down) |
 | Map and teleport | M |
+| Rub the statue's foot | E |
+| Photo mode | P |
 | Help | H |
 
 On a phone, the left thumb walks and the right thumb looks.
@@ -63,7 +79,7 @@ npm run serve
 
 ## Rebuild the world from the raw data
 
-Needs Python 3 with `numpy scipy pillow laspy lazrs`. The raw downloads total about 600 MB and are cached in `.cache/`.
+Needs Python 3 with `numpy scipy pillow laspy lazrs shapely scikit-image`. The raw downloads total about 600 MB and are cached in `.cache/`.
 
 ```bash
 tools/fetch_osm.sh
@@ -75,6 +91,10 @@ tools/fetch_cambridge.sh
 
 ```bash
 python3 tools/fetch_lidar.py
+```
+
+```bash
+python3 tools/fetch_imagery.py
 ```
 
 ```bash
@@ -90,8 +110,9 @@ What each step does:
 1. `tools/fetch_osm.sh` downloads OpenStreetMap through Overpass.
 2. `tools/fetch_cambridge.sh` downloads the City of Cambridge GIS layers.
 3. `tools/fetch_lidar.py` downloads about 390 MB of USGS LiDAR. It uses the Entwine Point Tile index on AWS and fetches only the octree nodes that cover the box.
-4. `tools/lidar.py` rasterises 65M points onto a 1 m grid, producing ground, surface, vegetation, building, water and bridge-deck layers.
-5. `tools/build_world.py` merges the three sources and writes `public/data/world.bin.gz`.
+4. `tools/fetch_imagery.py` downloads the MassGIS 2025 aerial photos (437 tiles at zoom 18) and resamples them to the same 1 m grid.
+5. `tools/lidar.py` rasterises 65M points onto a 1 m grid, producing ground, surface, vegetation, building, water and bridge-deck layers.
+6. `tools/build_world.py` merges the four sources and writes `public/data/world.bin.gz`.
 
 To change the area, edit the bounding box in `tools/query.overpass`, `tools/fetch_lidar.py`, `tools/lidar.py` and `tools/build_world.py`.
 
@@ -109,7 +130,8 @@ To change the area, edit the bounding box in `tools/query.overpass`, `tools/fetc
 - **No normals.** Flat shading comes from `cross(dFdx(p), dFdy(p))`, so normals are never stored or shipped.
 - **No textures.** Windows, brick coursing, clapboard and iron railings are drawn procedurally in the fragment shader from a per-vertex (u, v) and a window style. Lit windows at night are a hash.
 - **Few draw calls.** The ground is one mesh drawn in painter's order without depth: terrain, then landuse, roads, surveyed sidewalks and markings. The static city is one indexed mesh. Trees, trunks, winter branches and lamps are GPU instances.
-- **A compact data format.** The world file is a JSON header plus typed arrays. Coordinates are int16 decimetres, delta-encoded per ring, then gzipped and decoded with `DecompressionStream`.
+- **Tiles and culling.** The city is split into 200 m tiles. Each frame draws only the tiles inside the view and within the draw distance, which is usually about a third of them.
+- **A compact data format.** The world file is a JSON header plus typed arrays. Coordinates are int16 decimetres, delta-encoded per ring. Terrain uses a 2-D predictor. Multi-byte arrays are byte-shuffled (low bytes, then high bytes) before gzip, and the browser decodes the file with `DecompressionStream`.
 
 ## How the other campus simulators are built (research notes, Nov 2026)
 
@@ -131,10 +153,27 @@ The common recipe:
 
 Stanford's leap was LiDAR. This project uses the same LiDAR approach and adds the City of Cambridge's surveyed basemap, which no OSM-only build has.
 
+## Tests
+
+```bash
+npm run build && npm run serve
+```
+
+```bash
+node tests/smoke.cjs
+```
+
+```bash
+node tests/mp.cjs
+```
+
+`tests/smoke.cjs` drives the real game in headless Chromium. It checks walking, the speed and jump settings, wall collision, all 18 teleports, the bridge deck, swimming, Widener's steps, the statue, discoveries, the map and settings panels, night, snow and rain, culling, share links and the phone layout. `tests/mp.cjs` connects two game clients to each other.
+
 ## Credits and licences
 
 - Map data © OpenStreetMap contributors (ODbL).
 - City of Cambridge GIS open data.
 - USGS 3D Elevation Program LiDAR (public domain).
+- MassGIS 2025 aerial imagery.
 - Weather from Open-Meteo.
 - Triangulation by `earcut` (ISC).

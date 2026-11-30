@@ -2,6 +2,7 @@
 import { polys, lines, hex } from './data.js';
 import { pipPoly } from './world.js';
 import { LOOKS } from './player.js';
+import { createBigMap, MAPC } from './map.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -14,32 +15,29 @@ export { store };
 // ---------------------------------------------------------------- map rendering (shared by minimap and big map)
 export function renderMap(W) {
   const [bx0, bz0, bx1, bz1] = W.bounds;
-  const S = 0.6; // px per metre
+  const S = 0.9; // px per metre
   const c = document.createElement('canvas');
   c.width = Math.ceil((bx1 - bx0) * S); c.height = Math.ceil((bz1 - bz0) * S);
   const g = c.getContext('2d');
   const X = x => (x - bx0) * S, Z = z => (z - bz0) * S;
-  g.fillStyle = '#d9d6c8'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#e4e1d6'; g.fillRect(0, 0, c.width, c.height);
   const path = rings => { g.beginPath(); for (const r of rings) { for (let i = 0; i < r.length; i += 2) (i ? g.lineTo : g.moveTo).call(g, X(r[i]), Z(r[i + 1])); g.closePath(); } };
-  const MAPC = { grass: '#b8cf98', garden: '#b2ca92', wood: '#9fbd84', pitch: '#a9cf8a', water: '#8fbcd4', parking: '#c9c6bd', plaza: '#e8e3d8',
-    sw_concrete: '#ecebe6', sw_brick: '#e3c9bd', sw_asphalt: '#dcdad5', path: '#efece4', path_dirt: '#e6dccb', island: '#c6d3a8', track: '#d99b85', court: '#a9c3c6', flowerbed: '#b0c48e' };
   const AP = polys(W, 'A'), AK = W.A['A.k'];
   for (let i = 0; i < AP.length; i++) { const k = W.gk[AK[i]]; if (!MAPC[k]) continue; g.fillStyle = MAPC[k]; path(AP[i]); g.fill('evenodd'); }
   const RL = lines(W, 'R'), RW = W.A['R.w'];
   g.lineCap = g.lineJoin = 'round';
   for (let i = 0; i < RL.length; i++) {
     const w = RW[i] / 10, r = RL[i];
-    g.strokeStyle = w > 3 ? '#ffffff' : '#f4f1ea'; g.lineWidth = Math.max(1, w * S);
+    g.strokeStyle = w > 3 ? '#ffffff' : '#f7f4ee'; g.lineWidth = Math.max(1, w * S);
     g.beginPath(); for (let k = 0; k < r.length; k += 2) (k ? g.lineTo : g.moveTo).call(g, X(r[k]), Z(r[k + 1])); g.stroke();
   }
-  const BP = polys(W, 'B');
-  g.fillStyle = '#9b8f84'; g.strokeStyle = '#857a70'; g.lineWidth = 0.6;
-  for (const b of BP) { path(b); g.fill('evenodd'); g.stroke(); }
-  // landmarks get a darker crimson so the campus reads at a glance
-  g.fillStyle = '#a5413a';
-  const named = new Set(['Widener Library', 'Memorial Church', 'Memorial Hall', 'University Hall', 'Massachusetts Hall', 'Harvard Hall', 'Sever Hall']);
-  const nm = W.A['B.name'];
-  BP.forEach((b, i) => { if (nm[i] >= 0 && named.has(W.names[nm[i]])) { path(b); g.fill('evenodd'); } });
+  const BP = polys(W, 'B'), RC = W.A['B.rc'];
+  g.strokeStyle = 'rgba(70,60,55,.45)'; g.lineWidth = 0.7;
+  BP.forEach((b, i) => {
+    const q = RC[i], l = v => Math.round(v * 0.75 + 70);
+    g.fillStyle = `rgb(${l(((q >> 11) & 31) * 8.2)},${l(((q >> 5) & 63) * 4.05)},${l((q & 31) * 8.2)})`;
+    path(b); g.fill('evenodd'); g.stroke();
+  });
   return { canvas: c, S, X, Z };
 }
 
@@ -62,13 +60,46 @@ export function createUI(W, ctx) {
   btn('?', 'Controls (H)', () => ui.toggleHelp());
   hud.append(bar);
   const toast = el('div', 'toast'); hud.append(toast);
+  const online = el('div', 'online'); online.hidden = true; hud.append(online);
+  ui.setOnline = n => { online.hidden = n < 0; online.textContent = n === 0 ? 'Online · just you' : `Online · ${n + 1} here`; };
+  const prompt = el('button', 'prompt'); prompt.hidden = true; hud.append(prompt);
+  prompt.onclick = e => { e.stopPropagation(); ui.onInteract?.(); };
+  ui.prompt = t => { if (prompt.textContent !== t) prompt.textContent = t; prompt.hidden = !t; };
+  const tags = el('div', 'tags'); hud.append(tags);
+  const tagEls = new Map();
+  ui.drawTags = (peers, VP, cam, cv) => {
+    const W2 = cv.clientWidth, H2 = cv.clientHeight, seen = new Set();
+    for (const [id, p] of peers) {
+      const x = p.x - cam[0], y = p.y + 2.15 - cam[1], z = p.z - cam[2];
+      const cx = VP[0] * x + VP[4] * y + VP[8] * z + VP[12], cy = VP[1] * x + VP[5] * y + VP[9] * z + VP[13], cw = VP[3] * x + VP[7] * y + VP[11] * z + VP[15];
+      const d = Math.hypot(x, z);
+      if (cw <= 0.1 || d > 120) continue;
+      let t = tagEls.get(id);
+      if (!t) { t = el('span', 'tag'); tags.append(t); tagEls.set(id, t); }
+      if (t.textContent !== p.name) t.textContent = p.name;
+      t.style.transform = `translate(${((cx / cw) * 0.5 + 0.5) * W2}px, ${(0.5 - (cy / cw) * 0.5) * H2}px) translate(-50%, -100%)`;
+      t.style.opacity = d > 60 ? String(Math.max(0, 1 - (d - 60) / 60)) : '1';
+      seen.add(id);
+    }
+    for (const [id, t] of tagEls) if (!seen.has(id)) { t.remove(); tagEls.delete(id); }
+  };
   let toastT = 0;
   ui.toast = (m, ms = 2600) => { toast.textContent = m; toast.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => toast.classList.remove('on'), ms); };
 
-  // where am I?
+  // where am I? (+ landmark discoveries)
   let lastLoc = 0;
+  const found = new Set(store.get('found', []));
+  ui.found = found;
   ui.updateLocation = (x, z, t) => {
     if (t - lastLoc < 0.35) return; lastLoc = t;
+    for (const pl of W.pl) {
+      if (found.has(pl[0])) continue;
+      if (Math.hypot(pl[3] - x, pl[4] - z) < 45 || Math.hypot(pl[1] - x, pl[2] - z) < 12) {
+        found.add(pl[0]); store.set('found', [...found]);
+        ui.toast(found.size === W.pl.length ? `Discovered ${pl[0]} — all ${W.pl.length} landmarks found!` : `Discovered ${pl[0]} · ${found.size}/${W.pl.length}`, 3000);
+        ui.refreshPlaces?.();
+      }
+    }
     let area = '';
     for (let i = 0; i < NA.length; i++) if (pipPoly(x, z, NA[i])) { area = W.na[i]; break; }
     let best = null, bd = 30 * 30;
@@ -90,8 +121,8 @@ export function createUI(W, ctx) {
     const g = mg, R = s * dpr / 2, k = 1.4 * dpr;     // map px -> screen px
     g.save(); g.clearRect(0, 0, R * 2, R * 2);
     g.beginPath(); g.arc(R, R, R - 1, 0, 6.283); g.clip();
-    g.fillStyle = '#d9d6c8'; g.fillRect(0, 0, R * 2, R * 2);
-    g.translate(R, R); g.rotate(camYaw + Math.PI); g.scale(k, k);
+    g.fillStyle = '#e4e1d6'; g.fillRect(0, 0, R * 2, R * 2);
+    g.translate(R, R); g.rotate(camYaw + Math.PI); g.scale(k / 1.5, k / 1.5);
     g.drawImage(map.canvas, -map.X(p.x), -map.Z(p.z));
     g.restore();
     g.save(); g.translate(R, R); g.rotate(camYaw + Math.PI - p.yaw + Math.PI);
@@ -106,47 +137,39 @@ export function createUI(W, ctx) {
 
   // ---------------- big map + places
   const mapPane = el('div', 'pane map hidden');
-  const mapHead = el('div', 'pane-head'); mapHead.append(el('h2', null, 'Map'), el('span', 'muted', 'Click anywhere on the map, or pick a place, to go there.'));
+  const mapHead = el('div', 'pane-head'); mapHead.append(el('h2', null, 'Map'), el('span', 'muted', 'Drag to pan, scroll or pinch to zoom, click to go there.'));
   const close1 = el('button', 'x', '×'); close1.onclick = () => ui.toggleMap(false); mapHead.append(close1);
   const mapWrap = el('div', 'map-wrap'), mapCanvas = el('canvas'), places = el('div', 'places');
   mapWrap.append(mapCanvas); mapPane.append(mapHead, el('div', 'map-body')); mapPane.lastChild.append(mapWrap, places);
   document.body.append(mapPane);
-  for (const pl of W.pl) {
+  const progress = el('p', 'muted small progress');
+  const share = el('button', 'place share', 'Copy link to where I am');
+  share.onclick = async () => {
+    const link = ctx.shareLink();
+    try { await navigator.clipboard.writeText(link); share.textContent = 'Link copied'; } catch { share.textContent = link; }
+    setTimeout(() => { share.textContent = 'Copy link to where I am'; }, 2500);
+  };
+  places.append(share, progress);
+  const placeBtns = W.pl.map(pl => {
     const b = el('button', 'place', pl[0]);
     b.onclick = () => { ctx.teleport(pl[1], pl[2], Math.atan2(pl[3] - pl[1], pl[4] - pl[2])); ui.toggleMap(false); ui.toast(pl[0]); };
     places.append(b);
-  }
-  let mapView = null;
-  const drawBig = () => {
-    const r = mapWrap.getBoundingClientRect(), dpr = Math.min(devicePixelRatio, 2);
-    mapCanvas.width = r.width * dpr; mapCanvas.height = r.height * dpr;
-    const g = mapCanvas.getContext('2d');
-    const s = Math.min(mapCanvas.width / map.canvas.width, mapCanvas.height / map.canvas.height);
-    const ox = (mapCanvas.width - map.canvas.width * s) / 2, oy = (mapCanvas.height - map.canvas.height * s) / 2;
-    g.fillStyle = '#d9d6c8'; g.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
-    g.drawImage(map.canvas, ox, oy, map.canvas.width * s, map.canvas.height * s);
-    mapView = { s, ox, oy, dpr };
-    g.font = `600 ${11 * dpr}px system-ui`; g.textAlign = 'center';
-    for (const pl of W.pl) {
-      const x = ox + map.X(pl[3]) * s, y = oy + map.Z(pl[4]) * s;
-      g.fillStyle = '#1b1b1b'; g.beginPath(); g.arc(x, y, 3 * dpr, 0, 6.283); g.fill();
-      g.lineWidth = 3 * dpr; g.strokeStyle = 'rgba(255,255,255,.85)'; g.strokeText(pl[0], x, y - 7 * dpr); g.fillText(pl[0], x, y - 7 * dpr);
-    }
-    const p = ctx.player;
-    const x = ox + map.X(p.x) * s, y = oy + map.Z(p.z) * s;
-    g.fillStyle = '#a51c30'; g.strokeStyle = '#fff'; g.lineWidth = 2 * dpr;
-    g.beginPath(); g.arc(x, y, 6 * dpr, 0, 6.283); g.fill(); g.stroke();
+    return b;
+  });
+  ui.refreshPlaces = () => {
+    placeBtns.forEach((b, i) => b.classList.toggle('found', found.has(W.pl[i][0])));
+    progress.textContent = `Landmarks discovered: ${found.size} of ${W.pl.length}. Walk up to one to tick it off.`;
   };
-  mapCanvas.onclick = e => {
-    if (!mapView) return;
-    const r = mapCanvas.getBoundingClientRect(), { s, ox, oy, dpr } = mapView;
-    const px = ((e.clientX - r.left) * dpr - ox) / s, py = ((e.clientY - r.top) * dpr - oy) / s;
-    const x = px / map.S + W.bounds[0], z = py / map.S + W.bounds[1];
-    ctx.teleport(x, z); ui.toggleMap(false);
-  };
+  const big = createBigMap(W, ctx, mapCanvas, (x, z) => { ctx.teleport(x, z); ui.toggleMap(false); });
+  const mc = el('div', 'map-ctrl');
+  const mb = (t, title, fn) => { const b = el('button', null, t); b.title = title; b.onclick = e => { e.stopPropagation(); fn(b); }; mc.append(b); return b; };
+  mb('+', 'Zoom in', () => big.zoom(1.6)); mb('−', 'Zoom out', () => big.zoom(1 / 1.6)); mb('◎', 'Centre on me', () => big.center());
+  mb('Satellite', 'Show the 2025 aerial photo', b => { big.setPhoto(!big.photo); b.textContent = big.photo ? 'Map' : 'Satellite'; });
+  mapWrap.append(mc);
+  addEventListener('resize', () => { if (!mapPane.classList.contains('hidden')) big.resize(); });
   ui.toggleMap = (on = mapPane.classList.contains('hidden')) => {
     closeAll(); mapPane.classList.toggle('hidden', !on); ctx.paused(on);
-    if (on) requestAnimationFrame(drawBig);
+    if (on) { ui.refreshPlaces(); requestAnimationFrame(() => big.open()); }
   };
 
   // ---------------- settings
@@ -169,6 +192,39 @@ export function createUI(W, ctx) {
   row('Weather', [['live', 'Live'], ['clear', 'Clear'], ['cloudy', 'Cloudy'], ['rain', 'Rain'], ['snow', 'Snow']], () => ctx.env.weatherMode, v => { ctx.env.weatherMode = v; });
   row('Season', [['live', 'Today'], [1, 'Spring'], [2, 'Summer'], [3, 'Autumn'], [0, 'Winter']], () => ctx.seasonMode, v => ctx.setSeason(v));
   row('Quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], () => ctx.quality, v => ctx.setQuality(v));
+  const slider = (id, label, key, min, max, step, fmt) => {
+    const r = el('div', 'row slider'), lab = el('label', null, label), out = el('output');
+    lab.htmlFor = id;
+    const inp = el('input'); Object.assign(inp, { type: 'range', id, min, max, step, value: ctx.cfg[key] });
+    const show = () => { out.textContent = fmt(+inp.value); };
+    inp.oninput = () => { ctx.setMove(key, +inp.value); show(); };
+    show();
+    const head = el('div', 'slider-head'); head.append(lab, out);
+    r.append(head, inp); setPane.append(r);
+    return inp;
+  };
+  setPane.append(el('h3', null, 'Movement'));
+  const sliders = [
+    slider('s-walk', 'Walk speed', 'walk', 1, 12, 0.1, v => `${v.toFixed(1)} m/s`),
+    slider('s-run', 'Run speed (Shift)', 'run', 3, 30, 0.5, v => `${v.toFixed(1)} m/s`),
+    slider('s-jump', 'Jump height', 'jump', 0.3, 12, 0.1, v => `${(0.85 * v).toFixed(1)} m`),
+    slider('s-grav', 'Gravity', 'gravity', 3, 40, 0.5, v => `${v.toFixed(1)} m/s²`),
+    slider('s-fly', 'Fly speed (F)', 'fly', 5, 150, 1, v => `${v} m/s`),
+    slider('s-sens', 'Look sensitivity', 'sens', 0.3, 3, 0.05, v => `${v.toFixed(2)}×`),
+    slider('s-fov', 'Field of view', 'fov', 45, 100, 1, v => `${v}°`),
+  ];
+  const reset = el('button', 'place', 'Reset movement');
+  reset.onclick = () => { ctx.resetMove(); sliders.forEach(s2 => { const k = { 's-walk': 'walk', 's-run': 'run', 's-jump': 'jump', 's-grav': 'gravity', 's-fly': 'fly', 's-sens': 'sens', 's-fov': 'fov' }[s2.id]; s2.value = ctx.cfg[k]; s2.oninput(); }); };
+  setPane.append(reset);
+  setPane.append(el('h3', null, 'Multiplayer'));
+  row('Others on campus', [[true, 'Show'], [false, 'Hide']], () => store.get('mp', true), v => ctx.setMultiplayer(v));
+  const nr = el('div', 'row'), nl = el('label', null, 'Your name tag'), ni = el('input');
+  nl.htmlFor = 'name-in';
+  Object.assign(ni, { id: 'name-in', type: 'text', maxLength: 20, placeholder: 'Visitor', value: store.get('name', ''), autocomplete: 'off' });
+  ni.onchange = () => ctx.setName(ni.value.trim().slice(0, 20));
+  ni.onkeydown = e => e.stopPropagation();
+  nr.append(nl, ni); setPane.append(nr);
+  setPane.append(el('p', 'muted small', 'Players connect to each other directly (peer to peer). Only your position, outfit and name tag are shared.'));
   setPane.append(el('p', 'muted small', W.credit + '. Unofficial fan project — not affiliated with or endorsed by Harvard University.'));
   document.body.append(setPane);
   ui.toggleSettings = (on = setPane.classList.contains('hidden')) => { closeAll(); setPane.classList.toggle('hidden', !on); ctx.paused(on); };
@@ -179,7 +235,7 @@ export function createUI(W, ctx) {
   const close3 = el('button', 'x', '×'); close3.onclick = () => ui.toggleHelp(false); hh.append(close3);
   helpPane.append(hh);
   const keys = [['W A S D / arrows', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['Mouse / drag', 'look around'], ['Scroll', 'zoom'],
-    ['V', 'first person'], ['F', 'fly (Space up, C down)'], ['M', 'map & places'], ['H', 'this help']];
+    ['V', 'first person'], ['F', 'fly (Space up, C down)'], ['M', 'map, places & share link'], ['E', 'interact (try the statue)'], ['P', 'photo mode (hide the HUD)'], ['H', 'this help']];
   const kl = el('div', 'keys');
   for (const [k, d] of keys) { kl.append(el('kbd', null, k), el('span', null, d)); }
   helpPane.append(kl, el('p', 'muted small', 'On a phone: left thumb walks, right thumb looks. Every building height, tree and tower is measured from the 2021 USGS LiDAR survey; sidewalks, crosswalks, fences, street trees and lights come from the City of Cambridge survey; names and paths from OpenStreetMap.'));

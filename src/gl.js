@@ -326,6 +326,7 @@ export function createRenderer(canvas) {
   const ID = M4.trs(0, 0, 0);
   return {
     gl, upload, instances,
+    drop(m) { if (!m) return; gl.deleteVertexArray(m.vao); if (m.ibuf) gl.deleteBuffer(m.ibuf); },
     frame(env, cam, passes) {
       const w = canvas.width, h = canvas.height;
       gl.viewport(0, 0, w, h);

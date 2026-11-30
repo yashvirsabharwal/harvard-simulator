@@ -172,6 +172,31 @@ function crownColour(g, season, seed) {
   return [shade(hex(SUMMER[g] || SUMMER[0]), 0.9 + seed * 0.2), MAT.PLAIN];
 }
 
+// ---------------------------------------------------------------- tiles: one builder per 200 m square, so the
+// renderer can skip whatever is off-screen. Bounds come from the real vertices, so objects that straddle a tile
+// edge still cull correctly.
+export const TILE = 200;
+class Tiles {
+  constructor() { this.m = new Map(); }
+  at(x, z) {
+    const k = Math.floor(x / TILE) * 4096 + Math.floor(z / TILE);
+    let b = this.m.get(k);
+    if (!b) this.m.set(k, b = new Builder(2048));
+    return b;
+  }
+  get n() { let n = 0; for (const b of this.m.values()) n += b.n; return n; }
+  upload(R) {
+    const out = [];
+    for (const b of this.m.values()) {
+      if (!b.ni) continue;
+      const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+      for (let v = 0; v < b.n; v++) for (let a = 0; a < 3; a++) { const q = b.f[v * 7 + a]; if (q < mn[a]) mn[a] = q; if (q > mx[a]) mx[a] = q; }
+      out.push({ mesh: R.upload(b), min: mn, max: mx });
+    }
+    return out;
+  }
+}
+
 // ---------------------------------------------------------------- build
 export function buildWorld(W, R, opts = {}) {
   const T = terrain(W), H = T.H;
@@ -179,65 +204,74 @@ export function buildWorld(W, R, opts = {}) {
   const A = W.A;
   const stats = {};
 
-  // ---------------- ground pass (drawn without depth, in order)
-  const G = new Builder(1 << 18);
+  // ---------------- ground pass: drawn without depth, layer by layer (painter's order), each layer tiled
+  const far = new Builder(64);
+  { const e = 6000; far.quad([-e, -1.5, -e], [e, -1.5, -e], [e, -1.5, e], [-e, -1.5, e], hex('#8f9681')); }   // land beyond the data
+  const GL = [new Tiles(), new Tiles(), new Tiles(), new Tiles(), new Tiles()];   // base, areas, roads, surveyed surfaces, markings
   {
-    // far land beyond the data, so the horizon isn't a cliff
-    const e = 6000, c = hex('#8f9681');
-    G.quad([-e, -1.5, -e], [e, -1.5, -e], [e, -1.5, e], [-e, -1.5, e], c);
-    // terrain base mesh (8 m)
-    const st = 2, nx = Math.floor((T.nx - 1) / st) + 1, nz = Math.floor((T.nz - 1) / st) + 1, base = G.n;
-    const bc = hex('#949b80');
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const x = T.x0 + i * st * T.d, z = T.z0 + j * st * T.d, k = hash(i, j) * 0.08 + 0.96;
-      G.v(x, T.h[(j * st) * T.nx + i * st], z, shade(bc, k));
+    // terrain base mesh (8 m), coloured from the leaf-off aerial photo where nothing else is mapped
+    const st = 2, nx = Math.floor((T.nx - 1) / st) + 1, nz = Math.floor((T.nz - 1) / st) + 1;
+    const tc = A.tc, bc = hex('#949b80'), CH = 25;   // 25 cells x 8 m = 200 m chunks
+    const colAt = new Uint8Array(nx * nz * 3);
+    for (let j = 0; j < nz; j++) {
+      let r = 0, g = 0, b2 = 0;
+      for (let i = 0; i < nx; i++) {
+        const k = j * nx + i;
+        if (tc && tc.length === nx * nz * 3) {
+          r += tc[k * 3]; g += tc[k * 3 + 1]; b2 += tc[k * 3 + 2];
+          // photo (spring, leaf-off) nudged toward the stylised palette so it sits with the drawn layers
+          colAt[k * 3] = Math.min(255, (r * 16 + 8) * 0.8 + bc[0] * 0.2 + 6); colAt[k * 3 + 1] = Math.min(255, (g * 16 + 8) * 0.8 + bc[1] * 0.2 + 8); colAt[k * 3 + 2] = Math.min(255, (b2 * 16 + 8) * 0.8 + bc[2] * 0.2);
+        } else { const s2 = hash(i, j) * 0.08 + 0.96; colAt[k * 3] = bc[0] * s2; colAt[k * 3 + 1] = bc[1] * s2; colAt[k * 3 + 2] = bc[2] * s2; }
+      }
     }
-    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
-      const a = base + j * nx + i; G.i3(a, a + 1, a + nx + 1); G.i3(a, a + nx + 1, a + nx);
+    for (let cj = 0; cj < nz - 1; cj += CH) for (let ci = 0; ci < nx - 1; ci += CH) {
+      const B = GL[0].at(T.x0 + (ci + 1) * st * T.d, T.z0 + (cj + 1) * st * T.d), base = B.n;
+      const ni = Math.min(CH, nx - 1 - ci) + 1, nj = Math.min(CH, nz - 1 - cj) + 1;
+      for (let j = 0; j < nj; j++) for (let i = 0; i < ni; i++) {
+        const gi = ci + i, gj = cj + j, k = gj * nx + gi;
+        B.v(T.x0 + gi * st * T.d, T.h[(gj * st) * T.nx + gi * st], T.z0 + gj * st * T.d, [colAt[k * 3], colAt[k * 3 + 1], colAt[k * 3 + 2]]);
+      }
+      for (let j = 0; j < nj - 1; j++) for (let i = 0; i < ni - 1; i++) { const a = base + j * ni + i; B.i3(a, a + 1, a + ni + 1); B.i3(a, a + ni + 1, a + ni); }
     }
   }
-  stats.g_base = [G.n, G.ni / 3];
   const AP = polys(W, 'A'), AK = A['A.k'], gc = W.gc.map(hex), waterK = W.gk.indexOf('water');
   const water = [];
-  const drawAreas = (lo, hi) => {
-    for (let i = 0; i < AP.length; i++) {
-      const k = AK[i];
-      if (k < lo || k >= hi) continue;
-      const v = 0.95 + hash(i, 7) * 0.1;
-      if (k === waterK) { water.push(AP[i]); drape(G, AP[i], () => W.water, gc[k], MAT.WATER, 0, 1e6); }
-      else drape(G, AP[i], H, shade(gc[k], v));
-    }
-  };
-  drawAreas(0, W.afterRoads);
-  stats.g_areas1 = [G.n, G.ni / 3];
+  for (let i = 0; i < AP.length; i++) {
+    const k = AK[i], r0 = AP[i][0], L = k < W.afterRoads ? GL[1] : GL[3];
+    const B = L.at(r0[0], r0[1]);
+    if (k === waterK) { water.push(AP[i]); drape(B, AP[i], () => W.water, gc[k], MAT.WATER, 0, 1e6); }
+    else drape(B, AP[i], H, shade(gc[k], 0.95 + hash(i, 7) * 0.1));
+  }
   const RL = lines(W, 'R'), RW = A['R.w'], RC = A['R.col'];
-  for (let i = 0; i < RL.length; i++) ribbon(G, RL[i], RW[i] / 10, H, pal[RC[i]]);
-  stats.g_roads = [G.n, G.ni / 3];
-  drawAreas(W.afterRoads, 255);
-  stats.g_areas2 = [G.n, G.ni / 3];
+  for (let i = 0; i < RL.length; i++) ribbon(GL[2].at(RL[i][0], RL[i][1]), RL[i], RW[i] / 10, H, pal[RC[i]]);
   const ML = lines(W, 'M'), MK = A['M.k'];
   const MW = [0.15, 0.3, 0.45, 0.15, 0.12], MC = [hex('#e9e7e0'), hex('#eeece6'), hex('#eeece6'), hex('#e9e7e0'), hex('#dcdad3')];
-  for (let i = 0; i < ML.length; i++) ribbon(G, ML[i], MW[MK[i]], H, MC[MK[i]], 0, 20);
-  stats.ground = G.n;
+  for (let i = 0; i < ML.length; i++) ribbon(GL[4].at(ML[i][0], ML[i][1]), ML[i], MW[MK[i]], H, MC[MK[i]], 0, 20);
+  stats.ground = GL.reduce((n, t) => n + t.n, 0);
 
   // ---------------- 3D static meshes
-  const S = new Builder(1 << 19);
+  const ST = new Tiles();
+  let S = null;
   const col = { segs: [], solids: [], decks: [], stairs: [], water };   // collision payload
 
   // buildings
   const BP = polys(W, 'B');
   const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
+  const bFl = A['B.fl'], bRidge = A['B.ridge'];
   const bInfo = [];
   for (let i = 0; i < BP.length; i++) {
     const rings = BP[i], outer = rings[0], n = outer.length / 2;
+    S = ST.at(outer[0], outer[1]);
     const hs = []; for (let k = 0; k < n; k++) hs.push(H(outer[k * 2], outer[k * 2 + 1]));
     hs.sort((a, b) => a - b);
     const g = hs[Math.floor(hs.length * 0.3)];
     const wall = bWall[i] / 10, minh = bMin[i] / 10, shape = bShape[i];
     let rise = bRise[i] === 65535 ? -1 : bRise[i] / 10;
     const y0 = minh > 0.5 ? g + minh : hs[0] - 0.8, y1 = g + wall;
-    const wc = pal[bWc[i]], rc = pal[bRc[i]], style = bWin[i], fh = bFh[i] / 10;
-    const nF = style === 5 ? 1 : Math.max(0, Math.floor((wall - 0.4) / fh));
+    const q = bRc[i], wc = pal[bWc[i]], rc = [((q >> 11) & 31) * 255 / 31 | 0, ((q >> 5) & 63) * 255 / 63 | 0, (q & 31) * 255 / 31 | 0], style = bWin[i], fl = bFl ? bFl[i] : 0;
+    // counted storeys (OSM building:levels) set the window rows; otherwise a typical storey height does
+    const fh = fl && style !== 5 ? Math.min(25, Math.max(2.4, (wall - minh) / fl)) : bFh[i] / 10;
+    const nF = style === 5 ? 1 : fl || Math.max(0, Math.floor((wall - 0.4) / fh));
     bInfo.push({ g, top: y1, rings });
     // walls
     for (const r of rings) {
@@ -257,15 +291,15 @@ export function buildWorld(W, R, opts = {}) {
     }
     if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: y1 });
     // roof
-    roof(S, rings, shape, rise, y1, wc, rc, i);
+    roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0);
   }
-  stats.v_bld = S.n;
   stats.buildings = BP.length;
 
   // stairs: low slabs with a lighter tread colour
   const STP = polys(W, 'ST'), stc = hex('#bdb6aa');
   for (const rings of STP) {
     const r = rings[0], n = r.length / 2;
+    S = ST.at(r[0], r[1]);
     let g = 1e9; for (let k = 0; k < n; k++) g = Math.min(g, H(r[k * 2], r[k * 2 + 1]));
     const top = g + 0.45;
     drape(S, [r], () => top, stc, 0, 0, 1e6);
@@ -276,11 +310,11 @@ export function buildWorld(W, R, opts = {}) {
     col.stairs.push({ r, top });
   }
 
-  stats.v_stairs = S.n;
   // fences, walls, hedges
   const FL = lines(W, 'F'), FK = A['F.k'], FH = A['F.h'];
   const FC = [hex('#2e3134'), hex('#8e4a39'), hex('#25282b'), hex('#4b6b37'), hex('#9a958b'), hex('#a9adb0'), hex('#8d8476')];
   for (let i = 0; i < FL.length; i++) {
+    S = ST.at(FL[i][0], FL[i][1]);
     const k = FK[i], h = FH[i] / 10, p = FL[i];
     if (k === 3) wallStrip(S, p, h, H, FC[3], MAT.LEAF, 0.9);
     else if (k === 1 || k === 4 || k === 6) wallStrip(S, p, h, H, FC[k], 0, 0.35);
@@ -299,9 +333,9 @@ export function buildWorld(W, R, opts = {}) {
     for (let j = 1; j < p.length / 2; j++) col.segs.push(p[j * 2 - 2], p[j * 2 - 1], p[j * 2], p[j * 2 + 1], k === 3 ? 0.45 : 0.2);
   }
 
-  stats.v_fences = S.n;
   // benches
   for (const p of lines(W, 'BN')) {
+    S = ST.at(p[0], p[1]);
     const n = p.length / 2;
     {
       const ax = p[0], az = p[1], bx = p[n * 2 - 2], bz = p[n * 2 - 1], L = Math.min(Math.hypot(bx - ax, bz - az), 4);
@@ -312,11 +346,11 @@ export function buildWorld(W, R, opts = {}) {
     }
   }
 
-  stats.v_benches = S.n;
   // bridges over the river
   const BRL = lines(W, 'BR'), BRW = A['BR.w'], BRC = A['BR.col'], BRY = A['BR.y'];
   let yo = 0;
   for (let i = 0; i < BRL.length; i++) {
+    S = ST.at(BRL[i][0], BRL[i][1]);
     const p = BRL[i], w = BRW[i] / 10, n = p.length / 2;
     let total = 0; const cum = [0];
     for (let j = 1; j < n; j++) { total += Math.hypot(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]); cum.push(total); }
@@ -354,10 +388,9 @@ export function buildWorld(W, R, opts = {}) {
     col.decks.push({ p, cum, total, hw: hw - 0.3, deckY });
   }
 
-  stats.v_bridges = S.n;
   // landmarks
-  for (const l of W.lm) landmark(S, l, H, col);
-  stats.static = S.n;
+  for (const l of W.lm) landmark(ST.at(l[1], l[2]), l, H, col);
+  stats.static = ST.n;
 
   // ---------------- instanced: trees and street lights
   const inst = {};
@@ -385,32 +418,51 @@ export function buildWorld(W, R, opts = {}) {
   const meshes = { trunk: R.upload(trunk), crown: R.upload(crown), cone: R.upload(cone), limbs: R.upload(limbs) };
   const tx = A['T.x'], tz = A['T.z'], th = A['T.h'], tr = A['T.r'], tg = A['T.g'], nT = tx.length;
   col.trees = { x: new Float32Array(nT), z: new Float32Array(nT) };
+  // trees: grouped per tile so off-screen and far-away groups are skipped
+  const order = Array.from({ length: nT }, (_, i) => i);
+  const tkey = i => Math.floor(tx[i] / 10 / TILE) * 4096 + Math.floor(tz[i] / 10 / TILE);
+  order.sort((a, b) => tkey(a) - tkey(b));
+  for (let i = 0; i < nT; i++) { col.trees.x[i] = tx[i] / 10; col.trees.z[i] = tz[i] / 10; }
   const buildTrees = (season) => {
-    const tI = new ArrayBuffer(nT * 28), cI = new ArrayBuffer(nT * 28), kI = new ArrayBuffer(nT * 28);
-    const tf = new Float32Array(tI), tu = new Uint8Array(tI), cf = new Float32Array(cI), cu = new Uint8Array(cI), kf = new Float32Array(kI), ku = new Uint8Array(kI);
-    let nc = 0, nk = 0;
+    const groups = [];
     const bark = hex('#5a4a3e');
-    for (let i = 0; i < nT; i++) {
-      const x = tx[i] / 10, z = tz[i] / 10, h = th[i] / 5, r = tr[i] / 10, g = tg[i], y = H(x, z), seed = hash(x, z);
-      col.trees.x[i] = x; col.trees.z[i] = z;
-      const yaw = seed * 6.283;
-      const trunkR = Math.min(0.12 + h * 0.012, 0.55), trunkH = g === 1 ? h * 0.25 : h * 0.5;
-      const o = i * 7;
-      tf[o] = x; tf[o + 1] = y; tf[o + 2] = z; tf[o + 3] = yaw; tf[o + 4] = trunkR; tf[o + 5] = trunkH;
-      tu[i * 28 + 24] = bark[0]; tu[i * 28 + 25] = bark[1]; tu[i * 28 + 26] = bark[2]; tu[i * 28 + 27] = 0;
-      const [c, m] = crownColour(g, season, seed);
-      if (g === 1) {
-        const q = nk++ * 7; kf[q] = x; kf[q + 1] = y + h * 0.15; kf[q + 2] = z; kf[q + 3] = yaw; kf[q + 4] = Math.min(r, h * 0.33) * 1.1; kf[q + 5] = h * 0.85;
-        ku[nk * 28 - 4] = c[0]; ku[nk * 28 - 3] = c[1]; ku[nk * 28 - 2] = c[2]; ku[nk * 28 - 1] = m;
-      } else {
-        const cr = m === MAT.BARE ? r * 0.92 : r, ch = Math.max(h - trunkH * 0.75, 2) / 2;
-        const q = nc++ * 7; cf[q] = x; cf[q + 1] = y + h - ch; cf[q + 2] = z; cf[q + 3] = yaw; cf[q + 4] = cr; cf[q + 5] = ch;
-        cu[nc * 28 - 4] = c[0]; cu[nc * 28 - 3] = c[1]; cu[nc * 28 - 2] = c[2]; cu[nc * 28 - 1] = m;
+    for (let s0 = 0; s0 < nT;) {
+      let s1 = s0; const key = tkey(order[s0]);
+      while (s1 < nT && tkey(order[s1]) === key) s1++;
+      const n = s1 - s0;
+      const tI = new ArrayBuffer(n * 28), cI = new ArrayBuffer(n * 28), kI = new ArrayBuffer(n * 28);
+      const tf = new Float32Array(tI), tu = new Uint8Array(tI), cf = new Float32Array(cI), cu = new Uint8Array(cI), kf = new Float32Array(kI), ku = new Uint8Array(kI);
+      let nt = 0, nc = 0, nk = 0;
+      const mn = [1e9, 1e9, 1e9], mx = [-1e9, -1e9, -1e9];
+      for (let q0 = s0; q0 < s1; q0++) {
+        const i = order[q0];
+        const x = tx[i] / 10, z = tz[i] / 10, h = th[i] / 5, r = tr[i] / 10, g = tg[i], y = H(x, z), seed = hash(x, z);
+        mn[0] = Math.min(mn[0], x - r); mx[0] = Math.max(mx[0], x + r); mn[2] = Math.min(mn[2], z - r); mx[2] = Math.max(mx[2], z + r);
+        mn[1] = Math.min(mn[1], y - 1); mx[1] = Math.max(mx[1], y + h);
+        const yaw = seed * 6.283;
+        const trunkR = Math.min(0.12 + h * 0.012, 0.55), trunkH = g === 1 ? h * 0.25 : h * 0.5;
+        const o = nt * 7;
+        tf[o] = x; tf[o + 1] = y; tf[o + 2] = z; tf[o + 3] = yaw; tf[o + 4] = trunkR; tf[o + 5] = trunkH;
+        tu.set([bark[0], bark[1], bark[2], 0], nt * 28 + 24); nt++;
+        const [c, m] = crownColour(g, season, seed);
+        if (g === 1) {
+          const q = nk * 7; kf[q] = x; kf[q + 1] = y + h * 0.15; kf[q + 2] = z; kf[q + 3] = yaw; kf[q + 4] = Math.min(r, h * 0.33) * 1.1; kf[q + 5] = h * 0.85;
+          ku.set([c[0], c[1], c[2], m], nk * 28 + 24); nk++;
+        } else {
+          const cr = m === MAT.BARE ? r * 0.92 : r, ch = Math.max(h - trunkH * 0.75, 2) / 2;
+          const q = nc * 7; cf[q] = x; cf[q + 1] = y + h - ch; cf[q + 2] = z; cf[q + 3] = yaw; cf[q + 4] = cr; cf[q + 5] = ch;
+          cu.set([c[0], c[1], c[2], m], nc * 28 + 24); nc++;
+        }
       }
+      const cdata = new Uint8Array(cI, 0, nc * 28);
+      groups.push({ min: mn, max: mx, meshes: [
+        R.instances(meshes.trunk, new Uint8Array(tI, 0, nt * 28), nt),
+        nc ? R.instances(meshes.crown, cdata, nc) : null,
+        nk ? R.instances(meshes.cone, new Uint8Array(kI, 0, nk * 28), nk) : null,
+        nc && (season === 0 || season === 4) ? R.instances(meshes.limbs, cdata, nc) : null] });
+      s0 = s1;
     }
-    const cdata = new Uint8Array(cI, 0, nc * 28);
-    return [R.instances(meshes.trunk, new Uint8Array(tI), nT), R.instances(meshes.crown, cdata, nc), R.instances(meshes.cone, new Uint8Array(kI, 0, nk * 28), nk),
-      season === 0 || season === 4 ? R.instances(meshes.limbs, cdata, nc) : null];
+    return groups;
   };
   inst.trees = buildTrees;
   stats.trees = nT;
@@ -444,12 +496,12 @@ export function buildWorld(W, R, opts = {}) {
   inst.lamps = R.instances(R.upload(lamps), new Uint8Array(hI), nL);
 
   return {
-    T, H, ground: R.upload(G), static: R.upload(S), inst, col, stats, bInfo, lampPos,
+    T, H, far: R.upload(far), ground: GL.map(t => t.upload(R)), static: ST.upload(R), inst, col, stats, bInfo, lampPos,
   };
 }
 
 // ---------------------------------------------------------------- roofs
-function roof(S, rings, shape, rise, y1, wc, rc, i) {
+function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
   const outer = rings[0];
   const rcol = shade(rc, 0.95 + hash(i, 3) * 0.1);
   const flat = () => drape(S, rings, () => y1, rcol, 0, 0, 1e6);
@@ -459,6 +511,7 @@ function roof(S, rings, shape, rise, y1, wc, rc, i) {
   if (rise < 0) rise = Math.min(o.hw * 0.75, 9);
   if (rise < 0.3) return flat();
   const rect = rings.length === 1 && area / (4 * o.hl * o.hw) > 0.86;
+  if (across && shape === 1) { [o.ux, o.uz] = [-o.uz, o.ux]; [o.hl, o.hw] = [o.hw, o.hl]; }   // LiDAR says the ridge runs the short way
   const P = (u, v, y) => [o.cx + o.ux * u - o.uz * v, y, o.cz + o.uz * u + o.ux * v];
   const { hl, hw } = o, top = y1 + rise;
   if (rect && shape === 4) {               // dome
@@ -516,9 +569,10 @@ function landmark(S, l, H, col) {
   if (kind === 'tower') {
     const [, x, z, style, hmax, base, half] = l;
     const g = H(x, z), top = g + hmax, b = g + base - 1;
-    if (style === 'chimney') { S.box(x, z, b, top, Math.min(half, 0.9), Math.min(half, 0.9), 0, BRICKC); return; }
+    const own = l[8] ? hex(l[8]) : BRICKC;   // the building's own wall colour: brick chimneys on brick, concrete plant on concrete
+    if (style === 'chimney') { S.box(x, z, b, top, Math.min(half, 0.9), Math.min(half, 0.9), 0, own); return; }
     if (style === 'stack') { S.cyl(x, z, b, top, Math.max(half * 0.9, 0.4), Math.max(half * 0.75, 0.3), 10, hex('#8a7f74')); return; }
-    if (style === 'block') { S.box(x, z, b, top, half, half, 0, hex('#a7a39a')); return; }
+    if (style === 'block') { S.box(x, z, b, top, half, half, 0, shade(own, 0.95)); return; }
     if (style === 'spire' || style === 'brick') {
       const spire = style === 'spire' ? Math.min((hmax - base) * 0.45, 22) : Math.min(half * 1.4, 6);
       S.box(x, z, b, top - spire, half, half, 0, style === 'spire' ? hex('#9a8f80') : BRICKC);

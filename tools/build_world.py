@@ -15,6 +15,9 @@ import gzip, json, math, os, random, struct, sys, zlib
 import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw
+from skimage import measure
+from shapely.geometry import Polygon, MultiPolygon
+from shapely.validation import make_valid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = os.path.join(ROOT, '.cache')
@@ -413,6 +416,101 @@ def lidar_stats(rings):
                 n=int(ok.sum()))
 
 
+# ================================================================ aerial imagery (MassGIS spring 2025, leaf-off)
+ORTHO = np.load(os.path.join(C, 'ortho.npz'))['rgb'] if os.path.exists(os.path.join(C, 'ortho.npz')) else None
+
+
+def ortho_colour(rings, erode=2):
+    """median roof colour seen from the air, or None."""
+    if ORTHO is None:
+        return None
+    j0, i0, m = raster_mask(rings)
+    if m.size == 0:
+        return None
+    e = ndimage.binary_erosion(m, iterations=erode)
+    if e.sum() >= 6:
+        m = e
+    if m.sum() < 3:
+        return None
+    px = ORTHO[j0:j0 + m.shape[0], i0:i0 + m.shape[1]][m].astype(np.float32)
+    c = np.median(px, axis=0)
+    c = (c * 0.75 + c.mean() * 0.25) * 0.93          # photos of roofs read a little blue/saturated: pull toward grey
+    return '#%02x%02x%02x' % tuple(int(min(255, max(0, v))) for v in c)
+
+
+def cells_to_polys(comp, j0, i0):
+    """boolean cell mask -> shapely geometry in local metres (holes handled by even-odd)."""
+    shape = Polygon()
+    for c in measure.find_contours(np.pad(comp, 1).astype(np.float32), 0.5):
+        if len(c) < 4:
+            continue
+        pts = [(GX0 + i0 + q[1] - 1 + 0.5, GZ0 + j0 + q[0] - 1 + 0.5) for q in c]
+        poly = make_valid(Polygon(pts))
+        shape = shape.symmetric_difference(poly)
+    return shape
+
+
+def geom_rings(g, min_area):
+    out = []
+    polys = [g] if isinstance(g, Polygon) else [q for q in getattr(g, 'geoms', []) if isinstance(q, Polygon)]
+    for q in polys:
+        if q.area < min_area:
+            continue
+        r = [clean_ring(list(q.exterior.coords), 0.25)] + [clean_ring(list(h.coords), 0.25) for h in q.interiors]
+        r = [x for x in r if x]
+        if r and r[0]:
+            out.append(r)
+    return out
+
+
+def height_zones(rings, gref, base, depth=0):
+    """LiDAR height zones standing >=3.5 m above `base` inside a footprint -> [(rings, height)]."""
+    j0, i0, m = raster_mask(rings)
+    if m.size == 0 or m.sum() < 120:
+        return []
+    sl = (slice(j0, j0 + m.shape[0]), slice(i0, i0 + m.shape[1]))
+    hz = bldz[sl] - gref
+    hz = np.where(m & np.isfinite(hz), hz, 0).astype(np.float32)
+    hz = ndimage.median_filter(hz, 3)
+    up = m & (hz > base + 3.5)
+    up = ndimage.binary_closing(ndimage.binary_opening(up, iterations=2), iterations=1) & m
+    if up.sum() < 40 or up.sum() > 0.85 * m.sum():
+        return []
+    fp = make_valid(Polygon(rings[0], rings[1:]))
+    lab, n = ndimage.label(up)
+    out = []
+    for k in range(1, n + 1):
+        comp = lab == k
+        if comp.sum() < 40:
+            continue
+        zh = float(np.median(hz[comp]))
+        g = make_valid(cells_to_polys(comp, j0, i0).simplify(0.5)).intersection(fp)
+        for r in geom_rings(g, 30):
+            out.append((r, zh))
+            if depth < 1:
+                out += height_zones(r, gref, zh, depth + 1)
+    return out
+
+
+def ridge_across(rings, gref):
+    """True when a gable's ridge runs across the footprint's short axis (LiDAR heights vary along the long axis)."""
+    j0, i0, m = raster_mask(rings)
+    if m.size == 0 or m.sum() < 20:
+        return False
+    cx, cz, ux, uz, hl, hw = obb(rings[0])
+    jj, ii = np.nonzero(m)
+    x, z = GX0 + i0 + ii + 0.5, GZ0 + j0 + jj + 0.5
+    h = bldz[j0 + jj, i0 + ii] - gref
+    ok = np.isfinite(h)
+    if ok.sum() < 20:
+        return False
+    u = np.abs((x - cx) * ux + (z - cz) * uz)[ok] / max(hl, 0.1)
+    v = np.abs(-(x - cx) * uz + (z - cz) * ux)[ok] / max(hw, 0.1)
+    h = h[ok]
+    cu, cv = np.corrcoef(h, -u)[0, 1], np.corrcoef(h, -v)[0, 1]
+    return bool(np.isfinite(cu) and np.isfinite(cv) and cu > cv + 0.15)
+
+
 # ================================================================ palettes / tables
 PAL, PAL_I = [], {}
 
@@ -657,6 +755,10 @@ for b in buildings:
         else:
             win = 1
     roof_c = colour_tag(t.get('roof:colour'))
+    if roof_c is None and src == 'lidar':
+        roof_c = ortho_colour(rings)
+        if roof_c:
+            src_count['roof_photo'] = src_count.get('roof_photo', 0) + 1
     if roof_c is None:
         if shape == 4:
             roof_c = COPPER
@@ -665,9 +767,20 @@ for b in buildings:
         else:
             roof_c = pick(FLATROOF, b['id'])
     fh = floor_h if win != 5 else min(wall - min_h, 25)
-    b.update(wall=wall, rise=rise, top=top_h, shape=shape, src=src)
-    B_OUT.append(dict(rings=rings, wall=wall, minh=min_h, shape=shape, rise=rise, wc=col(wall_c), rc=col(roof_c), win=win,
-                      fh=fh, name=name_idx(name), top=top_h, gref=(st['gref'] - DATUM) if st else None))
+    # floors: OSM's counted storeys beat a guessed storey height
+    fl = int(round(levels)) if (t.get('building:levels') and levels and 0 < levels < 60 and win not in (0, 5)) else 0
+    ridge = 1 if (shape == 1 and src == 'lidar' and ridge_across(rings, st['gref'])) else 0
+    zones = []
+    if src == 'lidar' and not b['part'] and st['pitched'] < 0.35 and abs(area(rings[0])) > 150 and name != 'Memorial Hall Tower':
+        zones = height_zones(rings, st['gref'], wall)
+    b.update(wall=wall, rise=rise, top=top_h, shape=shape, src=src, zones=zones, wall_c=wall_c)
+    B_OUT.append(dict(rings=rings, wall=wall, minh=min_h, shape=shape, rise=rise, wc=col(wall_c), rc=roof_c, win=win,
+                      fh=fh, name=name_idx(name), top=top_h, fl=fl, ridge=ridge, gref=(st['gref'] - DATUM) if st else None))
+    for zr, zh in zones:
+        zc = ortho_colour(zr, 1) or roof_c
+        B_OUT.append(dict(rings=zr, wall=zh, minh=0, shape=0, rise=0, wc=col(wall_c), rc=zc, win=win, fh=fh,
+                          name=-1, top=zh, fl=0, ridge=0, gref=None))
+        src_count['zones'] = src_count.get('zones', 0) + 1
 log('building height sources:', src_count)
 
 by_name = {}
@@ -1129,6 +1242,13 @@ for bi, b in enumerate(buildings):
     upd = m & (lvl < sub)
     sub[upd] = lvl
     owner_b[sl][upd] = bi
+for bi, b in enumerate(buildings):
+    for zr, zh in b.get('zones', []):
+        j0, i0, m = raster_mask(zr)
+        if m.size:
+            sl = (slice(j0, j0 + m.shape[0]), slice(i0, i0 + m.shape[1]))
+            roof_lvl[sl][m] = np.maximum(roof_lvl[sl][m], zh)
+            owner_b[sl][m] = bi
 # towers often stand a metre or two outside the mapped outline: let each footprint claim cells up to 4 m away
 _, (oj, oi) = ndimage.distance_transform_edt(owner_b < 0, return_indices=True)
 d_out = ndimage.distance_transform_edt(owner_b < 0)
@@ -1180,7 +1300,7 @@ for k, sl in enumerate(ndimage.find_objects(lab_t), start=1):
             style = 'brick' if pointed else 'block'
     if style == 'block' and hmax - base < 7:
         continue        # rooftop plant rooms: not worth a landmark
-    lm.append(['tower', round(x, 1), round(z, 1), style, round(hmax, 1), round(base, 1), round(half, 1), names.index(b['name']) if b['name'] in names else -1])
+    lm.append(['tower', round(x, 1), round(z, 1), style, round(hmax, 1), round(base, 1), round(half, 1), names.index(b['name']) if b['name'] in names else -1, b.get('wall_c') or BRICK[0]])
     towers += 1
 log(f'{towers} towers / steeples / cupolas found in LiDAR')
 
@@ -1269,6 +1389,20 @@ ii = np.clip(np.floor(xs - GX0).astype(int), 0, GNX - 1)
 jj = np.clip(np.floor(zs - GZ0).astype(int), 0, GNZ - 1)
 dtm_s = ndimage.gaussian_filter(dtm, 1.5)
 ter = dtm_s[np.ix_(jj, ii)] - DATUM
+# ground colour from the leaf-off photo on the 8 m base-mesh grid, with roofs masked out (filled from nearby ground)
+if ORTHO is not None:
+    bm = np.zeros((GNZ, GNX), bool)
+    for b in buildings:
+        j0, i0, m = raster_mask(b['rings'], pad=1)
+        if m.size:
+            bm[j0:j0 + m.shape[0], i0:i0 + m.shape[1]] |= ndimage.binary_dilation(m, iterations=2)
+    _, (fj, fi) = ndimage.distance_transform_edt(bm, return_indices=True)
+    og = ORTHO[fj, fi].astype(np.float32)
+    og = np.stack([ndimage.uniform_filter(og[..., k], 7) for k in range(3)], -1)
+    ii8 = np.clip(np.floor(xs[::2] - GX0).astype(int), 0, GNX - 1)
+    jj8 = np.clip(np.floor(zs[::2] - GZ0).astype(int), 0, GNZ - 1)
+    GCOL = (og[np.ix_(jj8, ii8)] / 16).round().clip(0, 15).astype(np.uint8)   # 4 bits per channel
+    log(f'ground colour grid {GCOL.shape}')
 # the river: flatten to the water surface so the bank reads clearly
 wm = np.zeros((GNZ, GNX), bool)
 for rings in water_polys:
@@ -1331,9 +1465,17 @@ def put_lines(prefix, lines):
 
 
 # terrain: delta along x within rows
-td = ter_dm.copy()
-td[:, 1:] = ter_dm[:, 1:] - ter_dm[:, :-1]
+# 2-D prediction (left + up - up-left): residuals are tiny on smooth ground
+P = np.zeros_like(ter_dm)
+P[1:, 1:] = ter_dm[1:, :-1] + ter_dm[:-1, 1:] - ter_dm[:-1, :-1]
+P[0, 1:] = ter_dm[0, :-1]
+P[1:, 0] = ter_dm[:-1, 0]
+td = ter_dm - P
 put('ter', td.astype(np.int16))
+if ORTHO is not None:
+    gc_ = GCOL.astype(np.int16)
+    gc_[:, 1:] = GCOL[:, 1:].astype(np.int16) - GCOL[:, :-1].astype(np.int16)   # delta along rows packs better
+    put('tc', gc_.astype(np.int8))
 
 put_polys('B', [b['rings'] for b in B_OUT])
 u16 = lambda v: min(max(dmv(v), 0), 65535)
@@ -1341,11 +1483,20 @@ put('B.wall', np.array([u16(b['wall']) for b in B_OUT], np.uint16))
 put('B.minh', np.array([u16(b['minh']) for b in B_OUT], np.uint16))
 put('B.rise', np.array([65535 if b['rise'] < 0 else u16(b['rise']) for b in B_OUT], np.uint16))
 put('B.shape', np.array([b['shape'] for b in B_OUT], np.uint8))
+assert len(PAL) < 256, len(PAL)
 put('B.wc', np.array([b['wc'] for b in B_OUT], np.uint8))
-put('B.rc', np.array([b['rc'] for b in B_OUT], np.uint8))
+def rgb565(h):
+    v = int(h[1:], 16)
+    r, g, b_ = (v >> 16) & 255, (v >> 8) & 255, v & 255
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b_ >> 3)
+
+
+put('B.rc', np.array([rgb565(b['rc']) for b in B_OUT], np.uint16))
 put('B.win', np.array([b['win'] for b in B_OUT], np.uint8))
 put('B.fh', np.array([min(255, max(20, dmv(b['fh']))) for b in B_OUT], np.uint8))
 put('B.name', np.array([b['name'] for b in B_OUT], np.int16))
+put('B.fl', np.array([min(b['fl'], 255) for b in B_OUT], np.uint8))
+put('B.ridge', np.array([b['ridge'] for b in B_OUT], np.uint8))
 
 put_polys('A', [r for _, r in areas])
 put('A.k', np.array([k for k, _ in areas], np.uint8))
@@ -1427,8 +1578,12 @@ blob = bytearray()
 for name, arr in arrays:
     while len(blob) % 4:
         blob.append(0)
-    header['arrays'].append({'name': name, 'type': arr.dtype.str.lstrip('<|'), 'n': int(arr.size), 'off': len(blob)})
-    blob += arr.astype(arr.dtype.newbyteorder('<')).tobytes()
+    raw = arr.astype(arr.dtype.newbyteorder('<')).tobytes()
+    sh = arr.dtype.itemsize > 1
+    if sh:   # byte-plane shuffle: all low bytes, then all high bytes — gzip likes that much better
+        raw = np.frombuffer(raw, np.uint8).reshape(-1, arr.dtype.itemsize).T.tobytes()
+    header['arrays'].append({'name': name, 'type': arr.dtype.str.lstrip('<|'), 'n': int(arr.size), 'off': len(blob), 'sh': 1 if sh else 0})
+    blob += raw
 hj = json.dumps(header, separators=(',', ':')).encode()
 pad = (-(8 + len(hj))) % 4
 out = b'HSW2' + struct.pack('<I', len(hj) + pad) + hj + b' ' * pad + bytes(blob)

@@ -26,10 +26,13 @@ export function createAvatar(R, look) {
   return m;
 }
 
-export function createPlayer(physics, spawn) {
+// movement tuning the player can change in Settings (persisted by the UI)
+export const MOVE_DEFAULTS = { walk: 3.2, run: 7.2, jump: 1.0, gravity: 16, fly: 22, sens: 1.0, fov: 60 };
+
+export function createPlayer(physics, spawn, cfg = { ...MOVE_DEFAULTS }) {
   const p = {
     x: spawn[0], z: spawn[1], y: 0, vy: 0, yaw: spawn[2] || 0, onGround: true, surf: 'land',
-    camYaw: (spawn[2] || 0) + Math.PI, camPitch: 0.28, dist: 6.5, fp: false, fly: false, speed: 0, phase: 0, run: false,
+    camYaw: (spawn[2] || 0) + Math.PI, camPitch: 0.28, dist: 6.5, fp: false, fly: false, speed: 0, phase: 0, run: false, cfg,
   };
   p.y = physics.ground(p.x, p.z).g;
   const keys = new Set();
@@ -47,8 +50,8 @@ export function createPlayer(physics, spawn) {
   addEventListener('blur', () => keys.clear());
 
   p.look = (dx, dy) => {
-    p.camYaw -= dx * 0.0042;
-    p.camPitch = Math.min(1.45, Math.max(-1.2, p.camPitch + dy * 0.0036));
+    p.camYaw -= dx * 0.0042 * p.cfg.sens;
+    p.camPitch = Math.min(1.45, Math.max(-1.2, p.camPitch + dy * 0.0036 * p.cfg.sens));
   };
   p.zoom = d => { p.dist = Math.min(40, Math.max(1.2, p.dist * Math.exp(d * 0.0012))); };
   p.teleport = (x, z, yaw) => {
@@ -71,7 +74,7 @@ export function createPlayer(physics, spawn) {
     const dl = Math.hypot(dx, dz);
     if (dl > 0) { dx /= dl; dz /= dl; }
     if (p.fly) {
-      const sp = (p.run ? 60 : 22) * mag;
+      const sp = p.cfg.fly * (p.run ? 2.7 : 1) * mag;
       p.x += dx * sp * dt; p.z += dz * sp * dt;
       if (keys.has('Space') || input.jump) p.y += 14 * dt;
       if (keys.has('KeyC') || keys.has('ControlLeft')) p.y -= 14 * dt;
@@ -84,7 +87,8 @@ export function createPlayer(physics, spawn) {
       return;
     }
     const swim = p.surf === 'water';
-    const sp = (swim ? 1.6 : p.run ? 7.2 : 3.2) * mag;
+    const C = p.cfg;
+    const sp = (swim ? Math.min(C.walk * 0.5, 2.5) : p.run ? C.run : C.walk) * mag;
     if (mag > 0.05) {
       const want = Math.atan2(dx, dz);
       let d = want - p.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -92,14 +96,15 @@ export function createPlayer(physics, spawn) {
       const [nx, nz] = physics.move(p.x, p.z, dx * sp * dt, dz * sp * dt, 0.32, p.y);
       // refuse steps taller than a stair riser unless we're in the air
       const ng = physics.ground(nx, nz, p.y);
-      if (ng.g - p.y < 0.75 || !p.onGround) { p.x = nx; p.z = nz; }
+      if (ng.g - p.y < 0.75) { p.x = nx; p.z = nz; }
     }
     p.speed = sp;
     const gr = physics.ground(p.x, p.z, p.y);
     p.surf = gr.surf;
-    if (input.jump && p.onGround && !swim) { p.vy = 5.2; p.onGround = false; }
+    // jump: cfg.jump is a height multiplier on a ~0.85 m hop, whatever the gravity
+    if (input.jump && p.onGround && !swim) { p.vy = Math.sqrt(2 * C.gravity * 0.85 * C.jump); p.onGround = false; }
     input.jump = false;
-    p.vy -= 16 * dt;
+    p.vy -= C.gravity * dt;
     p.y += p.vy * dt;
     if (p.y <= gr.g) {
       // walk smoothly up stairs and kerbs, fall onto lower ground
@@ -110,7 +115,7 @@ export function createPlayer(physics, spawn) {
       p.onGround = p.y - gr.g < 0.3;
       if (p.onGround) { p.y = gr.g; p.vy = 0; }
     }
-    p.phase += dt * (swim ? 3 : p.run ? 11 : 7.5) * (mag > 0.05 ? 1 : 0);
+    p.phase += dt * (swim ? 3 : 7.5 * Math.min(2, Math.max(0.6, Math.sqrt(sp / 3.2)))) * (mag > 0.05 ? 1 : 0);
   };
 
   p.camera = (physics) => {
