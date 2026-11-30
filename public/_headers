@@ -1,0 +1,5 @@
+/data/*
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+/app.js
+  Cache-Control: public, max-age=31536000, immutable

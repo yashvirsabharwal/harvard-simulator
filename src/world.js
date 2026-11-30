@@ -1,0 +1,610 @@
+// Turns the decoded world pack into GPU meshes + the data the player needs for collision.
+import earcut from 'earcut';
+import { Builder, MAT } from './gl.js';
+import { polys, lines, hex, terrain } from './data.js';
+
+const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2]; // window spacing per style — must match the shader
+
+const shade = (c, k) => [Math.min(255, c[0] * k) | 0, Math.min(255, c[1] * k) | 0, Math.min(255, c[2] * k) | 0];
+const hash = (a, b = 0) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// ---------------------------------------------------------------- 2D helpers
+function ringArea(r) { let a = 0; for (let i = 0, n = r.length / 2, j = n - 1; i < n; j = i++) a += r[j * 2] * r[i * 2 + 1] - r[i * 2] * r[j * 2 + 1]; return a / 2; }
+export function pipRing(x, z, r) {
+  let ins = false;
+  for (let i = 0, n = r.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = r[i * 2], zi = r[i * 2 + 1], xj = r[j * 2], zj = r[j * 2 + 1];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) ins = !ins;
+  }
+  return ins;
+}
+export const pipPoly = (x, z, rings) => pipRing(x, z, rings[0]) && !rings.slice(1).some(h => pipRing(x, z, h));
+
+function obb(r) {
+  let best = null; const n = r.length / 2;
+  for (let i = 0; i < n; i++) {
+    const j = (i + n - 1) % n, dx = r[i * 2] - r[j * 2], dz = r[i * 2 + 1] - r[j * 2 + 1], L = Math.hypot(dx, dz);
+    if (L < 1e-3) continue;
+    const ux = dx / L, uz = dz / L;
+    let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+    for (let k = 0; k < n; k++) {
+      const u = r[k * 2] * ux + r[k * 2 + 1] * uz, v = -r[k * 2] * uz + r[k * 2 + 1] * ux;
+      if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+    }
+    const a = (u1 - u0) * (v1 - v0);
+    if (!best || a < best.a) best = { a, ux, uz, u0, u1, v0, v1 };
+  }
+  let { ux, uz, u0, u1, v0, v1 } = best;
+  const cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+  let hl = (u1 - u0) / 2, hw = (v1 - v0) / 2;
+  const cx = cu * ux - cv * uz, cz = cu * uz + cv * ux;
+  if (hw > hl) { [ux, uz] = [-uz, ux]; [hl, hw] = [hw, hl]; }
+  return { cx, cz, ux, uz, hl, hw, a: best.a };
+}
+
+// triangulate rings (outer + holes) -> flat coords + triangle indices
+function tess(rings) {
+  const coords = [], holes = [];
+  rings.forEach((r, i) => { if (i) holes.push(coords.length / 2); for (const v of r) coords.push(v); });
+  return { coords, tris: earcut(coords, holes.length ? holes : null, 2) };
+}
+
+// emit a draped polygon with shared vertices; triangles whose edges are longer than maxE are split (midpoints cached)
+// so the surface follows the terrain
+function drape(B, rings, H, col, mat = 0, lift = 0, maxE = 16) {
+  const { coords, tris } = tess(rings);
+  const base = B.n, n = coords.length / 2;
+  for (let i = 0; i < n; i++) B.v(coords[i * 2], H(coords[i * 2], coords[i * 2 + 1]) + lift, coords[i * 2 + 1], col, mat);
+  const X = i => B.f[i * 7], Z = i => B.f[i * 7 + 2];
+  const mids = new Map();
+  const mid = (a, b) => {
+    const k = a < b ? a * 4194304 + b : b * 4194304 + a;
+    let m = mids.get(k);
+    if (m === undefined) { const x = (X(a) + X(b)) / 2, z = (Z(a) + Z(b)) / 2; m = B.v(x, H(x, z) + lift, z, col, mat); mids.set(k, m); }
+    return m;
+  };
+  const e2 = (a, b) => (X(a) - X(b)) ** 2 + (Z(a) - Z(b)) ** 2;
+  const out = (a, b, c, d) => {
+    const ab = e2(a, b), bc = e2(b, c), ca = e2(c, a), m = Math.max(ab, bc, ca);
+    if (m > maxE * maxE && d < 8) {
+      if (m === ab) { const q = mid(a, b); out(a, q, c, d + 1); out(q, b, c, d + 1); }
+      else if (m === bc) { const q = mid(b, c); out(a, b, q, d + 1); out(a, q, c, d + 1); }
+      else { const q = mid(c, a); out(a, b, q, d + 1); out(q, b, c, d + 1); }
+      return;
+    }
+    B.i3(a, b, c);
+  };
+  for (let i = 0; i < tris.length; i += 3) out(base + tris[i], base + tris[i + 1], base + tris[i + 2], 0);
+}
+
+// flat ribbon along a polyline on the terrain (roads, paths, markings): mitred joins, two shared vertices per point,
+// long segments split so the ribbon follows the ground
+function ribbon(B, pts, w, H, col, mat = 0, step = 14) {
+  const P = [];
+  for (let i = 0; i < pts.length / 2; i++) {
+    const x = pts[i * 2], z = pts[i * 2 + 1];
+    if (i > 0) {
+      const px = P[P.length - 2], pz = P[P.length - 1], L = Math.hypot(x - px, z - pz);
+      if (L < 0.02) continue;
+      const k = Math.ceil(L / step);
+      for (let s = 1; s < k; s++) P.push(px + (x - px) * s / k, pz + (z - pz) * s / k);
+    }
+    P.push(x, z);
+  }
+  const n = P.length / 2;
+  if (n < 2) return;
+  const hw = w / 2;
+  let prev = -1;
+  for (let i = 0; i < n; i++) {
+    const x = P[i * 2], z = P[i * 2 + 1];
+    const ax = i > 0 ? x - P[i * 2 - 2] : P[i * 2 + 2] - x, az = i > 0 ? z - P[i * 2 - 1] : P[i * 2 + 3] - z;
+    const bx = i < n - 1 ? P[i * 2 + 2] - x : ax, bz = i < n - 1 ? P[i * 2 + 3] - z : az;
+    const la = Math.hypot(ax, az) || 1, lb = Math.hypot(bx, bz) || 1;
+    let nx = -(az / la + bz / lb), nz = ax / la + bx / lb;
+    const ln = Math.hypot(nx, nz);
+    if (ln < 1e-4) { nx = -az / la; nz = ax / la; } else { nx /= ln; nz /= ln; }
+    const dot = nx * (-az / la) + nz * (ax / la), k = hw / Math.max(dot, 0.5);
+    const lx = x + nx * k, lz = z + nz * k, rx = x - nx * k, rz = z - nz * k;
+    const v = B.v(lx, H(lx, lz), lz, col, mat); B.v(rx, H(rx, rz), rz, col, mat);
+    if (prev >= 0) { B.i3(prev, v, v + 1); B.i3(prev, v + 1, prev + 1); }
+    prev = v;
+  }
+}
+
+// vertical ribbon (fences, walls) with uv = (distance along, height) for the railing shader
+function wallStrip(B, pts, h, H, col, mat, thick = 0, y0off = 0) {
+  const n = pts.length / 2, win = [0, Math.min(255, Math.round(h * 10)), 0, 0];
+  let s = 0;
+  for (let i = 1; i < n; i++) {
+    const ax = pts[i * 2 - 2], az = pts[i * 2 - 1], bx = pts[i * 2], bz = pts[i * 2 + 1];
+    const L = Math.hypot(bx - ax, bz - az);
+    if (L < 0.05) continue;
+    const k = Math.max(1, Math.ceil(L / 14));
+    for (let q = 0; q < k; q++) {
+      const t0 = q / k, t1 = (q + 1) / k;
+      const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1;
+      const g0 = H(x0, z0) + y0off, g1 = H(x1, z1) + y0off, s0 = s + L * t0, s1 = s + L * t1;
+      if (thick > 0) {
+        const nx = -(z1 - z0) / (L / k) * thick / 2, nz = (x1 - x0) / (L / k) * thick / 2;
+        for (const sg of [1, -1]) {
+          const i0 = B.v(x0 + nx * sg, g0 - 0.3, z0 + nz * sg, col, mat, s0, -0.3), i1 = B.v(x1 + nx * sg, g1 - 0.3, z1 + nz * sg, col, mat, s1, -0.3);
+          const i2 = B.v(x1 + nx * sg, g1 + h, z1 + nz * sg, col, mat, s1, h), i3 = B.v(x0 + nx * sg, g0 + h, z0 + nz * sg, col, mat, s0, h);
+          B.i3(i0, i1, i2); B.i3(i0, i2, i3);
+        }
+        const top = shade(col, 1.08);
+        B.quad([x0 + nx, g0 + h, z0 + nz], [x1 + nx, g1 + h, z1 + nz], [x1 - nx, g1 + h, z1 - nz], [x0 - nx, g0 + h, z0 - nz], top, mat === MAT.LEAF ? MAT.LEAF : 0);
+      } else {
+        const i0 = B.v(x0, g0 - 0.2, z0, col, mat, s0, -0.2, win), i1 = B.v(x1, g1 - 0.2, z1, col, mat, s1, -0.2, win);
+        const i2 = B.v(x1, g1 + h, z1, col, mat, s1, h, win), i3 = B.v(x0, g0 + h, z0, col, mat, s0, h, win);
+        B.i3(i0, i1, i2); B.i3(i0, i2, i3);
+      }
+    }
+    s += L;
+  }
+}
+
+// ---------------------------------------------------------------- season
+// leaf state for a date in Cambridge: 0 bare, 1 spring, 2 summer, 3 autumn colour, 4 late autumn
+export function seasonFor(date) {
+  const m = date.getMonth(), d = date.getDate();
+  if (m === 11 || m <= 2) return 0;
+  if (m === 3) return d < 20 ? 0 : 1;
+  if (m === 4) return d < 12 ? 1 : 2;
+  if (m >= 5 && m <= 8) return 2;
+  if (m === 9) return d < 8 ? 2 : 3;
+  return d < 12 ? 3 : (d < 22 ? 4 : 0);   // November
+}
+const FALL = { 2: ['#c8462a', '#d9772b', '#b8332c', '#e0a23a'], 3: ['#8a5a2e', '#9b6a35', '#7a4a2a'], 4: ['#d9b43c', '#c9a33a'],
+  5: ['#e2c64a', '#d8b640'], 6: ['#f0cf2c'], 7: ['#c6a03c', '#a8863a'], 8: ['#c4553a', '#a8442f', '#d0783a'], 9: ['#b89a52', '#a88a4a'],
+  10: ['#e0c24a', '#d6b844'], 0: ['#c79a3a', '#a9792f', '#bf5a2e', '#8f7a3a'] };
+const SUMMER = { 0: '#5f8a3e', 2: '#5a8a3c', 3: '#4f7a36', 4: '#6a9444', 5: '#7aa24a', 6: '#6f9c40', 7: '#557f38', 8: '#5f8a42', 9: '#668f44', 10: '#7aa050' };
+
+function crownColour(g, season, seed) {
+  if (g === 1) return [hex('#3d5e3a'), MAT.PLAIN];
+  if (season === 0) return [hex('#6e6257'), MAT.BARE];
+  if (season === 4) {
+    if (g === 3 && seed > 0.3) return [hex(['#7a5530', '#8a6038'][seed > 0.6 ? 1 : 0]), MAT.PLAIN];   // oaks hold their leaves
+    if (seed > 0.7) return [hex(FALL[g] ? FALL[g][0] : '#b88a3a'), MAT.PLAIN];
+    return [hex('#6e6257'), MAT.BARE];
+  }
+  if (season === 3) { const f = FALL[g] || FALL[0]; return [hex(f[Math.floor(seed * f.length) % f.length]), MAT.PLAIN]; }
+  if (season === 1) return [g === 8 ? hex(seed > 0.5 ? '#f2c9d6' : '#f4f1ea') : hex('#8fbf5c'), MAT.PLAIN];
+  return [shade(hex(SUMMER[g] || SUMMER[0]), 0.9 + seed * 0.2), MAT.PLAIN];
+}
+
+// ---------------------------------------------------------------- build
+export function buildWorld(W, R, opts = {}) {
+  const T = terrain(W), H = T.H;
+  const pal = W.pal.map(hex);
+  const A = W.A;
+  const stats = {};
+
+  // ---------------- ground pass (drawn without depth, in order)
+  const G = new Builder(1 << 18);
+  {
+    // far land beyond the data, so the horizon isn't a cliff
+    const e = 6000, c = hex('#8f9681');
+    G.quad([-e, -1.5, -e], [e, -1.5, -e], [e, -1.5, e], [-e, -1.5, e], c);
+    // terrain base mesh (8 m)
+    const st = 2, nx = Math.floor((T.nx - 1) / st) + 1, nz = Math.floor((T.nz - 1) / st) + 1, base = G.n;
+    const bc = hex('#949b80');
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const x = T.x0 + i * st * T.d, z = T.z0 + j * st * T.d, k = hash(i, j) * 0.08 + 0.96;
+      G.v(x, T.h[(j * st) * T.nx + i * st], z, shade(bc, k));
+    }
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const a = base + j * nx + i; G.i3(a, a + 1, a + nx + 1); G.i3(a, a + nx + 1, a + nx);
+    }
+  }
+  stats.g_base = [G.n, G.ni / 3];
+  const AP = polys(W, 'A'), AK = A['A.k'], gc = W.gc.map(hex), waterK = W.gk.indexOf('water');
+  const water = [];
+  const drawAreas = (lo, hi) => {
+    for (let i = 0; i < AP.length; i++) {
+      const k = AK[i];
+      if (k < lo || k >= hi) continue;
+      const v = 0.95 + hash(i, 7) * 0.1;
+      if (k === waterK) { water.push(AP[i]); drape(G, AP[i], () => W.water, gc[k], MAT.WATER, 0, 1e6); }
+      else drape(G, AP[i], H, shade(gc[k], v));
+    }
+  };
+  drawAreas(0, W.afterRoads);
+  stats.g_areas1 = [G.n, G.ni / 3];
+  const RL = lines(W, 'R'), RW = A['R.w'], RC = A['R.col'];
+  for (let i = 0; i < RL.length; i++) ribbon(G, RL[i], RW[i] / 10, H, pal[RC[i]]);
+  stats.g_roads = [G.n, G.ni / 3];
+  drawAreas(W.afterRoads, 255);
+  stats.g_areas2 = [G.n, G.ni / 3];
+  const ML = lines(W, 'M'), MK = A['M.k'];
+  const MW = [0.15, 0.3, 0.45, 0.15, 0.12], MC = [hex('#e9e7e0'), hex('#eeece6'), hex('#eeece6'), hex('#e9e7e0'), hex('#dcdad3')];
+  for (let i = 0; i < ML.length; i++) ribbon(G, ML[i], MW[MK[i]], H, MC[MK[i]], 0, 20);
+  stats.ground = G.n;
+
+  // ---------------- 3D static meshes
+  const S = new Builder(1 << 19);
+  const col = { segs: [], solids: [], decks: [], stairs: [], water };   // collision payload
+
+  // buildings
+  const BP = polys(W, 'B');
+  const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
+  const bInfo = [];
+  for (let i = 0; i < BP.length; i++) {
+    const rings = BP[i], outer = rings[0], n = outer.length / 2;
+    const hs = []; for (let k = 0; k < n; k++) hs.push(H(outer[k * 2], outer[k * 2 + 1]));
+    hs.sort((a, b) => a - b);
+    const g = hs[Math.floor(hs.length * 0.3)];
+    const wall = bWall[i] / 10, minh = bMin[i] / 10, shape = bShape[i];
+    let rise = bRise[i] === 65535 ? -1 : bRise[i] / 10;
+    const y0 = minh > 0.5 ? g + minh : hs[0] - 0.8, y1 = g + wall;
+    const wc = pal[bWc[i]], rc = pal[bRc[i]], style = bWin[i], fh = bFh[i] / 10;
+    const nF = style === 5 ? 1 : Math.max(0, Math.floor((wall - 0.4) / fh));
+    bInfo.push({ g, top: y1, rings });
+    // walls
+    for (const r of rings) {
+      const m = r.length / 2;
+      for (let k = 0; k < m; k++) {
+        const ax = r[k * 2], az = r[k * 2 + 1], bx = r[((k + 1) % m) * 2], bz = r[((k + 1) % m) * 2 + 1];
+        const L = Math.hypot(bx - ax, bz - az);
+        if (L < 0.01) continue;
+        const sp = SP[style] || 3, cols = style && L > sp * 0.8 ? Math.floor(L / sp) : 0, off = (L - cols * sp) / 2;
+        const win = [style, Math.round(fh * 10), nF, cols];
+        const c = shade(wc, 0.97 + hash(i, k) * 0.06);
+        const a0 = S.v(ax, y0, az, c, MAT.WALL, -off, y0 - g, win), a1 = S.v(bx, y0, bz, c, MAT.WALL, L - off, y0 - g, win);
+        const a2 = S.v(bx, y1, bz, c, MAT.WALL, L - off, y1 - g, win), a3 = S.v(ax, y1, az, c, MAT.WALL, -off, y1 - g, win);
+        S.i3(a0, a1, a2); S.i3(a0, a2, a3);
+        if (minh < 2) col.segs.push(ax, az, bx, bz, 0.05);
+      }
+    }
+    if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: y1 });
+    // roof
+    roof(S, rings, shape, rise, y1, wc, rc, i);
+  }
+  stats.v_bld = S.n;
+  stats.buildings = BP.length;
+
+  // stairs: low slabs with a lighter tread colour
+  const STP = polys(W, 'ST'), stc = hex('#bdb6aa');
+  for (const rings of STP) {
+    const r = rings[0], n = r.length / 2;
+    let g = 1e9; for (let k = 0; k < n; k++) g = Math.min(g, H(r[k * 2], r[k * 2 + 1]));
+    const top = g + 0.45;
+    drape(S, [r], () => top, stc, 0, 0, 1e6);
+    for (let k = 0; k < n; k++) {
+      const ax = r[k * 2], az = r[k * 2 + 1], bx = r[((k + 1) % n) * 2], bz = r[((k + 1) % n) * 2 + 1];
+      S.quad([ax, g - 0.5, az], [bx, g - 0.5, bz], [bx, top, bz], [ax, top, az], shade(stc, 0.9));
+    }
+    col.stairs.push({ r, top });
+  }
+
+  stats.v_stairs = S.n;
+  // fences, walls, hedges
+  const FL = lines(W, 'F'), FK = A['F.k'], FH = A['F.h'];
+  const FC = [hex('#2e3134'), hex('#8e4a39'), hex('#25282b'), hex('#4b6b37'), hex('#9a958b'), hex('#a9adb0'), hex('#8d8476')];
+  for (let i = 0; i < FL.length; i++) {
+    const k = FK[i], h = FH[i] / 10, p = FL[i];
+    if (k === 3) wallStrip(S, p, h, H, FC[3], MAT.LEAF, 0.9);
+    else if (k === 1 || k === 4 || k === 6) wallStrip(S, p, h, H, FC[k], 0, 0.35);
+    else if (k === 2) { // Harvard Yard: iron railings between brick piers with stone caps
+      wallStrip(S, p, h, H, FC[2], 8);
+      let s = 0; const n = p.length / 2;
+      for (let j = 0; j < n; j++) {
+        if (j > 0) s += Math.hypot(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]);
+        if (j === 0 || j === n - 1 || s > 7) {
+          s = 0; const x = p[j * 2], z = p[j * 2 + 1], g = H(x, z);
+          S.box(x, z, g - 0.3, g + h + 0.35, 0.38, 0.38, 0, hex('#8e4636'));
+          S.box(x, z, g + h + 0.35, g + h + 0.5, 0.46, 0.46, 0, hex('#d8d2c4'));
+        }
+      }
+    } else wallStrip(S, p, h, H, FC[k], k === 5 ? 0 : 8);
+    for (let j = 1; j < p.length / 2; j++) col.segs.push(p[j * 2 - 2], p[j * 2 - 1], p[j * 2], p[j * 2 + 1], k === 3 ? 0.45 : 0.2);
+  }
+
+  stats.v_fences = S.n;
+  // benches
+  for (const p of lines(W, 'BN')) {
+    const n = p.length / 2;
+    {
+      const ax = p[0], az = p[1], bx = p[n * 2 - 2], bz = p[n * 2 - 1], L = Math.min(Math.hypot(bx - ax, bz - az), 4);
+      if (L < 0.3) continue;
+      const x = (ax + bx) / 2, z = (az + bz) / 2, g = H(x, z), yaw = Math.atan2(bx - ax, bz - az) + Math.PI / 2;
+      S.box(x, z, g + 0.42, g + 0.48, L / 2, 0.22, yaw, hex('#6b4a32'));
+      S.box(x, z, g, g + 0.42, L / 2 - 0.1, 0.05, yaw, hex('#2b2d2f'));
+    }
+  }
+
+  stats.v_benches = S.n;
+  // bridges over the river
+  const BRL = lines(W, 'BR'), BRW = A['BR.w'], BRC = A['BR.col'], BRY = A['BR.y'];
+  let yo = 0;
+  for (let i = 0; i < BRL.length; i++) {
+    const p = BRL[i], w = BRW[i] / 10, n = p.length / 2;
+    let total = 0; const cum = [0];
+    for (let j = 1; j < n; j++) { total += Math.hypot(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]); cum.push(total); }
+    const ys = Array.from(BRY.subarray(yo, yo + n), v => v / 10); yo += n;
+    // measured deck height (LiDAR class 17) along the bridge
+    const deckY = t => {
+      const d = t * total;
+      let j = 1; while (j < n - 1 && cum[j] < d) j++;
+      const u = Math.min(1, Math.max(0, (d - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1)));
+      return ys[j - 1] + (ys[j] - ys[j - 1]) * u;
+    };
+    const hw = w / 2 + 0.8, dc = pal[BRC[i]], side = hex('#b9ab95');
+    for (let j = 1; j < n; j++) {
+      const ax = p[j * 2 - 2], az = p[j * 2 - 1], bx = p[j * 2], bz = p[j * 2 + 1], L = Math.hypot(bx - ax, bz - az);
+      const k = Math.max(1, Math.ceil(L / 4)), nx = -(bz - az) / L, nz = (bx - ax) / L;
+      for (let q = 0; q < k; q++) {
+        const t0 = (cum[j - 1] + L * q / k) / total, t1 = (cum[j - 1] + L * (q + 1) / k) / total;
+        const x0 = ax + (bx - ax) * q / k, z0 = az + (bz - az) * q / k, x1 = ax + (bx - ax) * (q + 1) / k, z1 = az + (bz - az) * (q + 1) / k;
+        const y0 = deckY(t0), y1 = deckY(t1);
+        S.quad([x0 + nx * hw, y0, z0 + nz * hw], [x1 + nx * hw, y1, z1 + nz * hw], [x1 - nx * hw, y1, z1 - nz * hw], [x0 - nx * hw, y0, z0 - nz * hw], dc);
+        for (const sg of [1, -1]) {
+          const ox = nx * hw * sg, oz = nz * hw * sg;
+          S.quad([x0 + ox, y0 - 1.6, z0 + oz], [x1 + ox, y1 - 1.6, z1 + oz], [x1 + ox, y1 + 1.05, z1 + oz], [x0 + ox, y0 + 1.05, z0 + oz], side);
+          col.segs.push(x0 + ox, z0 + oz, x1 + ox, z1 + oz, 0.15);
+        }
+      }
+    }
+    // piers down to the water
+    for (let t = 0.2; t < 0.85; t += 0.2) {
+      let j = 1; while (j < n - 1 && cum[j] < t * total) j++;
+      const u = (t * total - cum[j - 1]) / (cum[j] - cum[j - 1] || 1);
+      const x = p[j * 2 - 2] + (p[j * 2] - p[j * 2 - 2]) * u, z = p[j * 2 - 1] + (p[j * 2 + 1] - p[j * 2 - 1]) * u;
+      S.box(x, z, W.water - 1, deckY(t) - 0.2, hw, 1.4, Math.atan2(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]), side);
+    }
+    col.decks.push({ p, cum, total, hw: hw - 0.3, deckY });
+  }
+
+  stats.v_bridges = S.n;
+  // landmarks
+  for (const l of W.lm) landmark(S, l, H, col);
+  stats.static = S.n;
+
+  // ---------------- instanced: trees and street lights
+  const inst = {};
+  const trunk = new Builder(256); trunk.cyl(0, 0, -0.3, 1, 1, 0.75, 5, [255, 255, 255], 255);
+  const crown = new Builder(256); crown.blob(0, 0, 0, 1, 1, 1, [255, 255, 255], 255, 7, 4, false, 0.25, 3);
+  const cone = new Builder(256); cone.cyl(0, 0, 0, 0.55, 1, 0.55, 7, [255, 255, 255], 255, false); cone.cyl(0, 0, 0.45, 1, 0.7, 0, 7, [255, 255, 255], 255, false, 0.4);
+  // winter limbs: a leader and a ring of forked branches, in the crown's unit frame
+  const limbs = new Builder(1024), bk = hex('#5b4d42');
+  const limb = (ax, ay, az, bx, by, bz, r0, r1) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, L = Math.hypot(dx, dy, dz);
+    let ux = -dz, uz = dx; const ul = Math.hypot(ux, uz) || 1; ux /= ul; uz /= ul;
+    const vx = dy * uz, vy = dz * ux - dx * uz, vz = -dy * ux, vl = Math.hypot(vx, vy, vz) || 1;
+    const ring = (x, y, z, r) => [0, 1, 2, 3].map(k => { const a = k * Math.PI / 2, c = Math.cos(a) * r, s2 = Math.sin(a) * r; return [x + ux * c + vx / vl * s2, y + vy / vl * s2, z + uz * c + vz / vl * s2]; });
+    const A0 = ring(ax, ay, az, r0), B0 = ring(bx, by, bz, r1);
+    for (let k = 0; k < 4; k++) limbs.quad(A0[k], A0[(k + 1) % 4], B0[(k + 1) % 4], B0[k], bk);
+  };
+  limb(0, -1.1, 0, 0, 0.9, 0, 0.09, 0.02);
+  for (let k = 0; k < 7; k++) {
+    const a = k / 7 * Math.PI * 2 + 0.3, y0 = -0.9 + (k % 3) * 0.25, rx = Math.cos(a), rz = Math.sin(a);
+    const mx = rx * 0.55, my = y0 + 0.55, mz = rz * 0.55;
+    limb(0, y0, 0, mx, my, mz, 0.06, 0.035);
+    limb(mx, my, mz, rx * 0.9, my + 0.45, rz * 0.9, 0.035, 0.012);
+    limb(mx, my, mz, rx * 0.6 + rz * 0.35, my + 0.6, rz * 0.6 - rx * 0.35, 0.03, 0.01);
+  }
+  const meshes = { trunk: R.upload(trunk), crown: R.upload(crown), cone: R.upload(cone), limbs: R.upload(limbs) };
+  const tx = A['T.x'], tz = A['T.z'], th = A['T.h'], tr = A['T.r'], tg = A['T.g'], nT = tx.length;
+  col.trees = { x: new Float32Array(nT), z: new Float32Array(nT) };
+  const buildTrees = (season) => {
+    const tI = new ArrayBuffer(nT * 28), cI = new ArrayBuffer(nT * 28), kI = new ArrayBuffer(nT * 28);
+    const tf = new Float32Array(tI), tu = new Uint8Array(tI), cf = new Float32Array(cI), cu = new Uint8Array(cI), kf = new Float32Array(kI), ku = new Uint8Array(kI);
+    let nc = 0, nk = 0;
+    const bark = hex('#5a4a3e');
+    for (let i = 0; i < nT; i++) {
+      const x = tx[i] / 10, z = tz[i] / 10, h = th[i] / 5, r = tr[i] / 10, g = tg[i], y = H(x, z), seed = hash(x, z);
+      col.trees.x[i] = x; col.trees.z[i] = z;
+      const yaw = seed * 6.283;
+      const trunkR = Math.min(0.12 + h * 0.012, 0.55), trunkH = g === 1 ? h * 0.25 : h * 0.5;
+      const o = i * 7;
+      tf[o] = x; tf[o + 1] = y; tf[o + 2] = z; tf[o + 3] = yaw; tf[o + 4] = trunkR; tf[o + 5] = trunkH;
+      tu[i * 28 + 24] = bark[0]; tu[i * 28 + 25] = bark[1]; tu[i * 28 + 26] = bark[2]; tu[i * 28 + 27] = 0;
+      const [c, m] = crownColour(g, season, seed);
+      if (g === 1) {
+        const q = nk++ * 7; kf[q] = x; kf[q + 1] = y + h * 0.15; kf[q + 2] = z; kf[q + 3] = yaw; kf[q + 4] = Math.min(r, h * 0.33) * 1.1; kf[q + 5] = h * 0.85;
+        ku[nk * 28 - 4] = c[0]; ku[nk * 28 - 3] = c[1]; ku[nk * 28 - 2] = c[2]; ku[nk * 28 - 1] = m;
+      } else {
+        const cr = m === MAT.BARE ? r * 0.92 : r, ch = Math.max(h - trunkH * 0.75, 2) / 2;
+        const q = nc++ * 7; cf[q] = x; cf[q + 1] = y + h - ch; cf[q + 2] = z; cf[q + 3] = yaw; cf[q + 4] = cr; cf[q + 5] = ch;
+        cu[nc * 28 - 4] = c[0]; cu[nc * 28 - 3] = c[1]; cu[nc * 28 - 2] = c[2]; cu[nc * 28 - 1] = m;
+      }
+    }
+    const cdata = new Uint8Array(cI, 0, nc * 28);
+    return [R.instances(meshes.trunk, new Uint8Array(tI), nT), R.instances(meshes.crown, cdata, nc), R.instances(meshes.cone, new Uint8Array(kI, 0, nk * 28), nk),
+      season === 0 || season === 4 ? R.instances(meshes.limbs, cdata, nc) : null];
+  };
+  inst.trees = buildTrees;
+  stats.trees = nT;
+
+  const pole = new Builder(512);
+  pole.cyl(0, 0, 0, 1, 0.09, 0.07, 6, [255, 255, 255], 255);
+  const lamps = new Builder(512);
+  lamps.box(0, 0, 0, 0.35, 0.22, 0.45, 0, [255, 255, 255], MAT.LAMP);
+  const lx = A['L.x'], lz = A['L.z'], lk = A['L.k'], nL = lx.length;
+  const pI = new ArrayBuffer(nL * 28), hI = new ArrayBuffer(nL * 28);
+  const pf = new Float32Array(pI), pu = new Uint8Array(pI), hf = new Float32Array(hI), hu = new Uint8Array(hI);
+  const lampPos = [];
+  for (let i = 0; i < nL; i++) {
+    const x = lx[i] / 10, z = lz[i] / 10, y = H(x, z), cobra = lk[i] === 0, h = cobra ? 8.5 : 4.2;
+    const yaw = hash(x, z) * 6.283;
+    pf.set([x, y, z, yaw, 1, h], i * 7); pu.set(cobra ? [118, 122, 126, 0] : [40, 44, 40, 0], i * 28 + 24);
+    const off = cobra ? 1.6 : 0;
+    hf.set([x + Math.sin(yaw) * off, y + h - 0.1, z + Math.cos(yaw) * off, yaw, cobra ? 1 : 0.8, 1], i * 7); hu.set([255, 236, 200, MAT.LAMP], i * 28 + 24);
+    lampPos.push(x, y + h, z);
+  }
+  inst.poles = R.instances(R.upload(pole), new Uint8Array(pI), nL);
+  // light pools on the ground under every lamp (drawn additively at night)
+  const PB = new Builder(nL * 10);
+  for (let i = 0; i < nL; i++) {
+    const x = lampPos[i * 3], z = lampPos[i * 3 + 2], cobra = lk[i] === 0, r = cobra ? 9 : 6, seg = 10;
+    const c = PB.v(x, H(x, z) + 0.02, z, [255, 255, 255], 9, 0, 0);
+    for (let k = 0; k < seg; k++) { const a = k / seg * Math.PI * 2, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r; PB.v(px, H(px, pz) + 0.02, pz, [255, 255, 255], 9, Math.cos(a), Math.sin(a)); }
+    for (let k = 0; k < seg; k++) PB.i3(c, c + 1 + k, c + 1 + (k + 1) % seg);
+  }
+  inst.pools = R.upload(PB);
+  inst.lamps = R.instances(R.upload(lamps), new Uint8Array(hI), nL);
+
+  return {
+    T, H, ground: R.upload(G), static: R.upload(S), inst, col, stats, bInfo, lampPos,
+  };
+}
+
+// ---------------------------------------------------------------- roofs
+function roof(S, rings, shape, rise, y1, wc, rc, i) {
+  const outer = rings[0];
+  const rcol = shade(rc, 0.95 + hash(i, 3) * 0.1);
+  const flat = () => drape(S, rings, () => y1, rcol, 0, 0, 1e6);
+  if (!shape) return flat();
+  const o = obb(outer);
+  const area = Math.abs(ringArea(outer));
+  if (rise < 0) rise = Math.min(o.hw * 0.75, 9);
+  if (rise < 0.3) return flat();
+  const rect = rings.length === 1 && area / (4 * o.hl * o.hw) > 0.86;
+  const P = (u, v, y) => [o.cx + o.ux * u - o.uz * v, y, o.cz + o.uz * u + o.ux * v];
+  const { hl, hw } = o, top = y1 + rise;
+  if (rect && shape === 4) {               // dome
+    flat();
+    S.blob(o.cx, y1, o.cz, hw, rise, hw, rcol, 0, 10, 6, true);
+    return;
+  }
+  if (rect && shape === 3) {               // pyramid
+    const c = P(0, 0, top), p = [P(-hl, -hw, y1), P(hl, -hw, y1), P(hl, hw, y1), P(-hl, hw, y1)];
+    for (let k = 0; k < 4; k++) S.tri(p[k], p[(k + 1) % 4], c, rcol);
+    return;
+  }
+  if (rect && shape === 1) {               // gable along the long axis
+    const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1), r0 = P(-hl, 0, top), r1 = P(hl, 0, top);
+    S.quad(a, b, r1, r0, rcol); S.quad(c, d, r0, r1, rcol);
+    const gw = shade(wc, 0.96);
+    S.tri(a, r0, d, gw); S.tri(b, c, r1, gw);
+    return;
+  }
+  if (rect) {                              // hip (and mansard / complex on simple boxes)
+    const ins = Math.min(hw, rise / 0.75), e = Math.max(hl - ins, 0);
+    const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1);
+    if (shape === 5 && hw > 6) {           // mansard: steep sides, flat top
+      const m = Math.min(2.5, hw * 0.3), q = [P(-hl + m, -hw + m, top), P(hl - m, -hw + m, top), P(hl - m, hw - m, top), P(-hl + m, hw - m, top)];
+      S.quad(a, b, q[1], q[0], rcol); S.quad(b, c, q[2], q[1], rcol); S.quad(c, d, q[3], q[2], rcol); S.quad(d, a, q[0], q[3], rcol);
+      S.quad(q[0], q[1], q[2], q[3], shade(rcol, 1.05));
+      return;
+    }
+    const r0 = P(-e, 0, top), r1 = P(e, 0, top);
+    S.quad(a, b, r1, r0, rcol); S.quad(c, d, r0, r1, rcol); S.tri(d, a, r0, rcol); S.tri(b, c, r1, rcol);
+    return;
+  }
+  // irregular footprint: height = distance to the outline × slope, capped at the measured rise — a true hip roof
+  const slope = 0.72;
+  const segs = [];
+  for (const r of rings) { const n = r.length / 2; for (let k = 0; k < n; k++) segs.push(r[k * 2], r[k * 2 + 1], r[((k + 1) % n) * 2], r[((k + 1) % n) * 2 + 1]); }
+  const hAt = (x, z) => {
+    let d = 1e9;
+    for (let k = 0; k < segs.length; k += 4) {
+      const ax = segs[k], az = segs[k + 1], dx = segs[k + 2] - ax, dz = segs[k + 3] - az, L = dx * dx + dz * dz;
+      const t = L ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L)) : 0;
+      const q = (x - ax - t * dx) ** 2 + (z - az - t * dz) ** 2; if (q < d) d = q;
+    }
+    return y1 + Math.min(Math.sqrt(d) * slope, rise);
+  };
+  drape(S, rings, hAt, rcol, 0, 0, Math.max(1.6, Math.min(4, Math.sqrt(area) / 12)));
+}
+
+// ---------------------------------------------------------------- landmarks
+const WHITE = hex('#eeebe3'), BRICKC = hex('#8e4636'), SLATE = hex('#4b4e56'), GOLD = hex('#d4a640'), BRONZE = hex('#4a3b2a');
+const DOME = { blue: hex('#3f6fa8'), red: hex('#9a3b2c'), gold: hex('#d4a640'), white: hex('#e8e4da') };
+
+function landmark(S, l, H, col) {
+  const kind = l[0];
+  if (kind === 'tower') {
+    const [, x, z, style, hmax, base, half] = l;
+    const g = H(x, z), top = g + hmax, b = g + base - 1;
+    if (style === 'chimney') { S.box(x, z, b, top, Math.min(half, 0.9), Math.min(half, 0.9), 0, BRICKC); return; }
+    if (style === 'stack') { S.cyl(x, z, b, top, Math.max(half * 0.9, 0.4), Math.max(half * 0.75, 0.3), 10, hex('#8a7f74')); return; }
+    if (style === 'block') { S.box(x, z, b, top, half, half, 0, hex('#a7a39a')); return; }
+    if (style === 'spire' || style === 'brick') {
+      const spire = style === 'spire' ? Math.min((hmax - base) * 0.45, 22) : Math.min(half * 1.4, 6);
+      S.box(x, z, b, top - spire, half, half, 0, style === 'spire' ? hex('#9a8f80') : BRICKC);
+      S.cyl(x, z, top - spire, top, half * 1.3, 0, 4, SLATE, 0, false, Math.PI / 4);
+      return;
+    }
+    if (style === 'steeple') {   // Memorial Church: brick base, white Georgian stages, spire
+      const H1 = top - b, w = half;
+      S.box(x, z, b, b + H1 * 0.36, w, w, 0, BRICKC);
+      S.box(x, z, b + H1 * 0.36, b + H1 * 0.38, w + 0.25, w + 0.25, 0, WHITE);
+      S.box(x, z, b + H1 * 0.38, b + H1 * 0.52, w * 0.8, w * 0.8, 0, WHITE);
+      S.cyl(x, z, b + H1 * 0.52, b + H1 * 0.64, w * 0.75, w * 0.7, 8, WHITE, 0, true, Math.PI / 8);
+      S.cyl(x, z, b + H1 * 0.64, b + H1 * 0.70, w * 0.6, w * 0.55, 8, WHITE, 0, true, Math.PI / 8);
+      S.cyl(x, z, b + H1 * 0.70, top - 1.2, w * 0.5, 0.05, 8, WHITE, 0, false, Math.PI / 8);
+      S.cyl(x, z, top - 1.2, top, 0.08, 0.04, 4, GOLD);
+      col.segs.push(x - w, z - w, x + w, z - w, 0.05, x + w, z - w, x + w, z + w, 0.05, x + w, z + w, x - w, z + w, 0.05, x - w, z + w, x - w, z - w, 0.05);
+      return;
+    }
+    // house towers: brick shaft, white belfry, coloured cupola
+    const dc = DOME[style] || WHITE, H1 = top - b, w = Math.max(half, 2.4);
+    S.box(x, z, b, b + H1 * 0.62, w, w, 0, BRICKC);
+    S.box(x, z, b + H1 * 0.62, b + H1 * 0.64, w + 0.2, w + 0.2, 0, WHITE);
+    S.cyl(x, z, b + H1 * 0.64, b + H1 * 0.8, w * 0.8, w * 0.75, 8, WHITE, 0, true, Math.PI / 8);
+    S.blob(x, b + H1 * 0.8, z, w * 0.75, H1 * 0.13, w * 0.75, dc, 0, 10, 6, true);
+    S.cyl(x, z, b + H1 * 0.92, top, 0.25, 0.03, 6, GOLD);
+    return;
+  }
+  if (kind === 'portico') {     // Memorial Church: white columns + pediment toward Tercentenary Theatre
+    const [, x, z, yaw, half, wall] = l, g = H(x, z);
+    const ux = Math.cos(yaw), uz = -Math.sin(yaw);
+    for (let k = -2; k <= 2; k++) {
+      const cx = x + ux * k * half / 2.4, cz = z + uz * k * half / 2.4;
+      S.cyl(cx, cz, g, g + wall * 0.78, 0.45, 0.4, 10, WHITE);
+    }
+    S.box(x, z, g + wall * 0.78, g + wall * 0.88, half + 0.6, 1.4, yaw, WHITE);
+    const s = Math.sin(yaw), c = Math.cos(yaw), P = (a, h, d) => [x + a * c + d * s, h, z - a * s + d * c];
+    const yb = g + wall * 0.88, yt = yb + half * 0.4;
+    S.tri(P(-half - 0.6, yb, 1.4), P(half + 0.6, yb, 1.4), P(0, yt, 1.4), WHITE);
+    S.tri(P(-half - 0.6, yb, -1.4), P(half + 0.6, yb, -1.4), P(0, yt, -1.4), WHITE);
+    S.quad(P(-half - 0.6, yb, -1.4), P(-half - 0.6, yb, 1.4), P(0, yt, 1.4), P(0, yt, -1.4), SLATE);
+    S.quad(P(half + 0.6, yb, -1.4), P(half + 0.6, yb, 1.4), P(0, yt, 1.4), P(0, yt, -1.4), SLATE);
+    S.box(x, z - 0, g - 0.5, g + 0.5, half + 1.5, 2.6, yaw, hex('#cfc8bb'));
+    return;
+  }
+  if (kind === 'colonnade') {   // Widener: twelve Corinthian columns over a long flight of steps
+    const [, x, z, yaw, half, wall] = l, g = H(x, z);
+    const s = Math.sin(yaw), c = Math.cos(yaw), P = (a, d) => [x + a * c + d * s, z - a * s + d * c];
+    const colH = Math.min(wall * 0.72, 14);
+    for (let k = 0; k < 12; k++) {
+      const [cx, cz] = P(-half + (k + 0.5) * (2 * half / 12), -0.4);
+      S.cyl(cx, cz, g + 2.4, g + 2.4 + colH, 0.62, 0.55, 12, hex('#e6dfd0'));
+    }
+    const [px, pz] = P(0, -0.3); S.box(px, pz, g - 0.3, g + 2.4, half + 1.2, 1.5, yaw, hex('#cfc8bb'));
+    const [ex, ez] = P(0, -0.4);
+    S.box(ex, ez, g + 2.4 + colH, g + 2.4 + colH + 1.6, half + 0.4, 1.3, yaw, hex('#e6dfd0'));
+    for (let k = 0; k < 8; k++) {           // the famous steps
+      const [sx, sz] = P(0, 1.2 + (7 - k) * 0.45);
+      S.box(sx, sz, g - 0.3, g + 0.3 * (k + 1), half + 1.2, 0.45, yaw, hex('#cfc8bb'));
+    }
+    const q = [P(-half - 1.2, -1.8), P(half + 1.2, -1.8), P(half + 1.2, 5), P(-half - 1.2, 5)];
+    col.stairs.push({ r: new Float32Array(q.flat()), top: g + 2.4, ramp: { x, z, s, c, d0: 1.0, d1: 4.9, y0: g + 2.4, y1: g } });
+    return;
+  }
+  if (kind === 'spire') {       // Memorial Hall tower crown
+    const [, x, z, h] = l, g = H(x, z);
+    S.cyl(x, z, g + h - 3, g + h, 0.3, 0.05, 6, GOLD);
+    return;
+  }
+  if (kind === 'statue') {      // John Harvard, seated, on a granite plinth
+    const [, x, z, yaw] = l, g = H(x, z);
+    S.box(x, z, g - 0.3, g + 1.9, 1.15, 1.45, yaw, hex('#b5b0a6'));
+    S.box(x, z, g + 1.9, g + 2.05, 1.25, 1.55, yaw, hex('#c5c0b6'));
+    S.box(x, z, g + 2.05, g + 2.7, 0.75, 0.6, yaw, BRONZE);         // chair
+    const s = Math.sin(yaw), c = Math.cos(yaw), P = (a, d) => [x + a * c + d * s, z - a * s + d * c];
+    const [bx, bz] = P(0, -0.15); S.box(bx, bz, g + 2.7, g + 3.7, 0.42, 0.3, yaw, BRONZE);     // body
+    const [kx, kz] = P(0, 0.35); S.box(kx, kz, g + 2.65, g + 2.95, 0.4, 0.45, yaw, BRONZE);    // lap
+    const [fx, fz] = P(0, 0.75); S.box(fx, fz, g + 2.05, g + 2.7, 0.35, 0.15, yaw, BRONZE);
+    // the left foot, polished gold by a century of tourists
+    const [lx, lz] = P(-0.18, 0.95); S.box(lx, lz, g + 2.05, g + 2.18, 0.1, 0.18, yaw, hex('#d9b25a'));
+    S.blob(x - s * 0.1, g + 3.95, z - c * 0.1, 0.2, 0.25, 0.2, BRONZE, 0, 7, 4);
+    col.segs.push(...(() => { const q = [P(-1.2, -1.5), P(1.2, -1.5), P(1.2, 1.5), P(-1.2, 1.5)]; const o = []; for (let k = 0; k < 4; k++) o.push(...q[k], ...q[(k + 1) % 4], 0.1); return o; })());
+    return;
+  }
+  if (kind === 'flag') {
+    const [, x, z, h] = l, g = H(x, z);
+    S.cyl(x, z, g, g + h, 0.08, 0.05, 6, hex('#d9d9d9'));
+    S.box(x + 0.9, z, g + h - 1.3, g + h - 0.1, 0.85, 0.02, 0, hex('#a51c30'));
+  }
+}

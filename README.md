@@ -1,0 +1,140 @@
+# Harvard Simulator
+
+A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener, Memorial Church, Memorial Hall, the river Houses, Harvard Square, the Charles and Allston. It is an unofficial fan project and is not affiliated with Harvard University.
+
+**Total download is about 0.85 MB:** 29 KB of gzipped JavaScript, a 821 KB world file and a 3.5 KB page. There is no framework, no Three.js and no textures. For comparison, stanfordsimulator.com ships about 4 MB.
+
+## What's in the world, and where each piece comes from
+
+| Feature | Count | Source |
+|---|---:|---|
+| Building footprints, names, roof shapes | 3,882 | OpenStreetMap, plus 398 footprints only the City of Cambridge has |
+| Building **heights**: eave, ridge, roof pitch | 3,758 measured | **USGS 3DEP LiDAR 2021** (building class 6, per footprint) |
+| Towers, steeples, cupolas, chimneys, stacks | 231 | Found in the LiDAR as small patches rising above their own roof. Memorial Church is 69.8 m, Lowell 54.3 m, Eliot 41.7 m, Dunster 40.4 m |
+| Terrain (4 m grid), river surface | 487×603 | LiDAR ground (class 2) and water (class 9) returns |
+| Trees: position, height, crown width | 14,989 | LiDAR vegetation crowns (13,835), plus young trees from the city inventory |
+| Tree species, for seasonal colour | 9,291 | Cambridge street-tree inventory, matched to crowns |
+| Sidewalks (concrete, brick, asphalt), plazas, footpaths, traffic islands | ~2,700 polys | Cambridge planimetric survey |
+| Crosswalks, lane lines, stop lines, bike lanes, parking lines | 16,146 | Cambridge pavement-marking survey |
+| Fences, walls, hedges, guardrails, the Yard fence | 7,739 | Cambridge survey, plus OSM for Harvard property |
+| Stairs | 3,875 | Cambridge survey |
+| Street and park lights (they light up at night) | 1,866 | Cambridge light inventory |
+| Benches | 930 | Cambridge bench inventory |
+| Bridge decks (Weeks, Anderson, Western Ave, N. Harvard) | 5 | OSM line, with the deck height from LiDAR class 17 |
+| Paths, roads, grass, pitches, water, place names | | OpenStreetMap |
+
+Hand-modelled on top of the data: Widener's colonnade and steps, Memorial Church's portico and steeple stages, the John Harvard statue (with the polished foot), and the house cupola colours (Lowell blue, Dunster red, Eliot white).
+
+Live touches:
+- The sun is positioned for the **real time in Boston**.
+- Trees follow the **real season**: bare in late November, autumn colour by species in October.
+- Weather is **live** from Open-Meteo: rain, snow and snow cover.
+- All of these can be overridden in Settings.
+
+## Controls
+
+| Action | Keys |
+|---|---|
+| Walk / run / jump | WASD (or arrows) / Shift / Space |
+| Look | Click, then mouse |
+| Zoom | Scroll |
+| First person | V |
+| Fly | F (Space up, C down) |
+| Map and teleport | M |
+| Help | H |
+
+On a phone, the left thumb walks and the right thumb looks.
+
+## Run it
+
+```bash
+npm install
+```
+
+```bash
+npm run build
+```
+
+```bash
+npm run serve
+```
+
+`npm run build` writes `dist/`, which is fully static: drop it on Cloudflare Pages, Vercel, Netlify or GitHub Pages. `npm run serve` serves it at http://localhost:8080. The world file is already committed, so you only need the data pipeline below to regenerate it.
+
+## Rebuild the world from the raw data
+
+Needs Python 3 with `numpy scipy pillow laspy lazrs`. The raw downloads total about 600 MB and are cached in `.cache/`.
+
+```bash
+tools/fetch_osm.sh
+```
+
+```bash
+tools/fetch_cambridge.sh
+```
+
+```bash
+python3 tools/fetch_lidar.py
+```
+
+```bash
+python3 tools/lidar.py
+```
+
+```bash
+python3 tools/build_world.py
+```
+
+What each step does:
+
+1. `tools/fetch_osm.sh` downloads OpenStreetMap through Overpass.
+2. `tools/fetch_cambridge.sh` downloads the City of Cambridge GIS layers.
+3. `tools/fetch_lidar.py` downloads about 390 MB of USGS LiDAR. It uses the Entwine Point Tile index on AWS and fetches only the octree nodes that cover the box.
+4. `tools/lidar.py` rasterises 65M points onto a 1 m grid, producing ground, surface, vegetation, building, water and bridge-deck layers.
+5. `tools/build_world.py` merges the three sources and writes `public/data/world.bin.gz`.
+
+To change the area, edit the bounding box in `tools/query.overpass`, `tools/fetch_lidar.py`, `tools/lidar.py` and `tools/build_world.py`.
+
+### How the build decides things
+
+- **Heights.** LiDAR first: the eave is the 10th percentile of building returns inside the eroded footprint and the ridge is the 90th. A roof counts as pitched when more than 45% of its cells slope 15–60°.
+  - Buildings the 2021 flight missed (new construction) fall back to the city's surveyed eave and top heights, then to OSM tags.
+- **Roofs.** Rectangular footprints get exact gable, hip, pyramid, mansard or dome roofs on their oriented bounding box. Irregular footprints get a true hip roof: height = distance to the outline × slope, capped at the measured ridge.
+- **Trees.** Crowns are local maxima of the vegetation canopy height model, with a window that widens for taller trees. Crown radius comes from the canopy area nearest each peak. Species comes from the nearest city inventory tree within 4.5 m.
+- **Towers.** These are building-class cells more than 4.5 m above their own roof, grouped into connected patches. Size and pointedness decide whether a patch becomes a steeple, a cupola, a stack or a chimney.
+
+## How the renderer stays small
+
+- **No library.** It uses raw WebGL2 with a single shader (`src/gl.js`).
+- **No normals.** Flat shading comes from `cross(dFdx(p), dFdy(p))`, so normals are never stored or shipped.
+- **No textures.** Windows, brick coursing, clapboard and iron railings are drawn procedurally in the fragment shader from a per-vertex (u, v) and a window style. Lit windows at night are a hash.
+- **Few draw calls.** The ground is one mesh drawn in painter's order without depth: terrain, then landuse, roads, surveyed sidewalks and markings. The static city is one indexed mesh. Trees, trunks, winter branches and lamps are GPU instances.
+- **A compact data format.** The world file is a JSON header plus typed arrays. Coordinates are int16 decimetres, delta-encoded per ring, then gzipped and decoded with `DecompressionStream`.
+
+## How the other campus simulators are built (research notes, Nov 2026)
+
+| Site | Stack | World data |
+|---|---|---|
+| **stanfordsimulator.com** | Hand-written Three.js r160, esbuild code-split bundles (~1.7 MB JS), Cloudflare Pages plus Workers | `build_stanford.py`: OSM footprints and roads, USGS 3DEP LiDAR (CA Santa Clara 2020) for a 2 m DTM, per-building roof meshes (`roofs.tpk`) and 32k trees, per-building style JSON (colours, windows, arcades), hand-modelled landmark modules (Quad, Hoover Tower, stadium, fountains). Custom `.tpk` binary packs (~2.4 MB). WebSocket multiplayer (`/api/mp/ws`), notes API, Open-Meteo weather |
+| **utdsimulator.vercel.app** | Vanilla Three.js ES modules, no bundler | `tools/build_campus.py` turns OSM into `data/campus.json` (1.1 MB): buildings, roads, walks, trees, lamps, benches, parked cars, path graph. NPC "bots", WebSocket multiplayer |
+| **berkeley-simulator.pages.dev** | Vite/rolldown with Three.js, Cloudflare Pages | One lazy-loaded JS module per hand-modelled building (`koshland-hall-*.js`, …) |
+| **vanderbiltsimulator.com** | A single 2.2 MB HTML file with Three.js inlined | Mostly hand-built scene |
+| **findtheowl.dev** (Columbia) | 2D canvas / WebGPU, photo textures as base64 | A walking tour rather than an open world |
+| **yale-walk-flow.base44.app** | base44 (AI app builder), React | Generated |
+
+The common recipe:
+
+1. Pull OpenStreetMap for the campus.
+2. Project to local metres around a campus origin.
+3. Extrude footprints to 3D in the browser.
+4. Add hand-built landmarks.
+
+Stanford's leap was LiDAR. This project uses the same LiDAR approach and adds the City of Cambridge's surveyed basemap, which no OSM-only build has.
+
+## Credits and licences
+
+- Map data © OpenStreetMap contributors (ODbL).
+- City of Cambridge GIS open data.
+- USGS 3D Elevation Program LiDAR (public domain).
+- Weather from Open-Meteo.
+- Triangulation by `earcut` (ISC).

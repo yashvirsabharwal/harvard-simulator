@@ -1,0 +1,15 @@
+{
+  "name": "harvard-simulator",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "npx --yes serve -l 8080 dist",
+    "world": "python3 tools/build_world.py"
+  },
+  "devDependencies": {
+    "earcut": "^3.2.4",
+    "esbuild": "^0.28.2"
+  },
+  "private": true,
+  "type": "module"
+}

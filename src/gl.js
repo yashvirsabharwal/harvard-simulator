@@ -1,0 +1,363 @@
+// Minimal WebGL2 layer: one world shader, one sky shader, a growable vertex builder and a few mat4 helpers.
+
+// ---------------------------------------------------------------- mat4 (column-major, like GL)
+export const M4 = {
+  persp(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+  },
+  // view matrix for a camera at the ORIGIN (we render camera-relative to keep float precision)
+  look(dx, dy, dz) {
+    let fx = dx, fy = dy, fz = dz; const fl = Math.hypot(fx, fy, fz); fx /= fl; fy /= fl; fz /= fl;
+    let sx = fy * 0 - fz * 1, sy = fz * 0 - fx * 0, sz = fx * 1 - fy * 0; const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
+    const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
+    return new Float32Array([sx, ux, -fx, 0, sy, uy, -fy, 0, sz, uz, -fz, 0, 0, 0, 0, 1]);
+  },
+  mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+    return o;
+  },
+  // model matrix: translate (x,y,z) then rotate about Y by yaw, then about local X by pitch
+  trs(x, y, z, yaw = 0, pitch = 0, s = 1) {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    return new Float32Array([cy * s, 0, -sy * s, 0, sy * sp * s, cp * s, cy * sp * s, 0, sy * cp * s, -sp * s, cy * cp * s, 0, x, y, z, 1]);
+  },
+  inv(m) {
+    const a = m, o = new Float32Array(16);
+    const b00 = a[0] * a[5] - a[1] * a[4], b01 = a[0] * a[6] - a[2] * a[4], b02 = a[0] * a[7] - a[3] * a[4];
+    const b03 = a[1] * a[6] - a[2] * a[5], b04 = a[1] * a[7] - a[3] * a[5], b05 = a[2] * a[7] - a[3] * a[6];
+    const b06 = a[8] * a[13] - a[9] * a[12], b07 = a[8] * a[14] - a[10] * a[12], b08 = a[8] * a[15] - a[11] * a[12];
+    const b09 = a[9] * a[14] - a[10] * a[13], b10 = a[9] * a[15] - a[11] * a[13], b11 = a[10] * a[15] - a[11] * a[14];
+    const det = 1 / (b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06);
+    o[0] = (a[5] * b11 - a[6] * b10 + a[7] * b09) * det; o[1] = (a[2] * b10 - a[1] * b11 - a[3] * b09) * det;
+    o[2] = (a[13] * b05 - a[14] * b04 + a[15] * b03) * det; o[3] = (a[10] * b04 - a[9] * b05 - a[11] * b03) * det;
+    o[4] = (a[6] * b08 - a[4] * b11 - a[7] * b07) * det; o[5] = (a[0] * b11 - a[2] * b08 + a[3] * b07) * det;
+    o[6] = (a[14] * b02 - a[12] * b05 - a[15] * b01) * det; o[7] = (a[8] * b05 - a[10] * b02 + a[11] * b01) * det;
+    o[8] = (a[4] * b10 - a[5] * b08 + a[7] * b06) * det; o[9] = (a[1] * b08 - a[0] * b10 - a[3] * b06) * det;
+    o[10] = (a[12] * b04 - a[13] * b02 + a[15] * b00) * det; o[11] = (a[9] * b02 - a[8] * b04 - a[11] * b00) * det;
+    o[12] = (a[5] * b07 - a[4] * b09 - a[6] * b06) * det; o[13] = (a[0] * b09 - a[1] * b07 + a[2] * b06) * det;
+    o[14] = (a[13] * b01 - a[12] * b03 - a[14] * b00) * det; o[15] = (a[8] * b03 - a[9] * b01 + a[10] * b00) * det;
+    return o;
+  },
+};
+
+// ---------------------------------------------------------------- vertex builder
+// layout (28 bytes): pos f32x3 | colour u8x4 (rgb + material) | uv f32x2 | win u8x4 (style, floor dm, floors, cols)
+export const STRIDE = 28;
+export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8 };
+
+export class Builder {
+  constructor(cap = 1 << 14) {
+    this.buf = new ArrayBuffer(cap * STRIDE); this.f = new Float32Array(this.buf); this.u = new Uint8Array(this.buf); this.n = 0;
+    this.ix = new Uint32Array(cap * 2); this.ni = 0;
+  }
+  // push raw indices
+  i3(a, b, c) {
+    if (this.ni + 3 > this.ix.length) { const t = new Uint32Array(this.ix.length * 2); t.set(this.ix); this.ix = t; }
+    this.ix[this.ni++] = a; this.ix[this.ni++] = b; this.ix[this.ni++] = c;
+  }
+  grow(k) {
+    if ((this.n + k) * STRIDE <= this.buf.byteLength) return;
+    let cap = this.buf.byteLength * 2; while (cap < (this.n + k) * STRIDE) cap *= 2;
+    const nb = new ArrayBuffer(cap); new Uint8Array(nb).set(this.u); this.buf = nb; this.f = new Float32Array(nb); this.u = new Uint8Array(nb);
+  }
+  // c = [r,g,b] 0..255, m = material, uv/win optional
+  v(x, y, z, c, m = 0, u = 0, w = 0, win) {
+    this.grow(1);
+    const i = this.n++, fo = i * 7, bo = i * STRIDE;
+    this.f[fo] = x; this.f[fo + 1] = y; this.f[fo + 2] = z;
+    this.u[bo + 12] = c[0]; this.u[bo + 13] = c[1]; this.u[bo + 14] = c[2]; this.u[bo + 15] = m;
+    this.f[fo + 4] = u; this.f[fo + 5] = w;
+    if (win) { this.u[bo + 24] = win[0]; this.u[bo + 25] = win[1]; this.u[bo + 26] = win[2]; this.u[bo + 27] = win[3]; }
+    else { this.u[bo + 24] = this.u[bo + 25] = this.u[bo + 26] = this.u[bo + 27] = 0; }
+    return i;
+  }
+  tri(a, b, c, col, m = 0) { const i = this.v(a[0], a[1], a[2], col, m); this.v(b[0], b[1], b[2], col, m); this.v(c[0], c[1], c[2], col, m); this.i3(i, i + 1, i + 2); }
+  quad(a, b, c, d, col, m = 0) {
+    const i = this.v(a[0], a[1], a[2], col, m); this.v(b[0], b[1], b[2], col, m); this.v(c[0], c[1], c[2], col, m); this.v(d[0], d[1], d[2], col, m);
+    this.i3(i, i + 1, i + 2); this.i3(i, i + 2, i + 3);
+  }
+  // axis-aligned-in-local-frame box centred at (x,y0..y1,z) rotated by yaw
+  box(x, z, y0, y1, hx, hz, yaw, col, m = 0, top = true) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const P = (a, b, y) => [x + a * c + b * s, y, z - a * s + b * c];
+    const p = [P(-hx, -hz, 0), P(hx, -hz, 0), P(hx, hz, 0), P(-hx, hz, 0)];
+    for (let i = 0; i < 4; i++) {
+      const a = p[i], b = p[(i + 1) % 4];
+      this.quad([a[0], y0, a[2]], [b[0], y0, b[2]], [b[0], y1, b[2]], [a[0], y1, a[2]], col, m);
+    }
+    if (top) this.quad([p[0][0], y1, p[0][2]], [p[1][0], y1, p[1][2]], [p[2][0], y1, p[2][2]], [p[3][0], y1, p[3][2]], col, m);
+  }
+  // n-sided prism / frustum (r0 bottom radius, r1 top radius; r1 = 0 -> cone)
+  cyl(x, z, y0, y1, r0, r1, n, col, m = 0, cap = true, rot = 0) {
+    for (let i = 0; i < n; i++) {
+      const a0 = rot + (i / n) * Math.PI * 2, a1 = rot + ((i + 1) / n) * Math.PI * 2;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      if (r1 > 0) this.quad([x + c0 * r0, y0, z + s0 * r0], [x + c1 * r0, y0, z + s1 * r0], [x + c1 * r1, y1, z + s1 * r1], [x + c0 * r1, y1, z + s0 * r1], col, m);
+      else this.tri([x + c0 * r0, y0, z + s0 * r0], [x + c1 * r0, y0, z + s1 * r0], [x, y1, z], col, m);
+      if (cap && r1 > 0) this.tri([x + c0 * r1, y1, z + s0 * r1], [x + c1 * r1, y1, z + s1 * r1], [x, y1, z], col, m);
+    }
+  }
+  // low-poly ellipsoid (for tree crowns, domes)
+  blob(x, y, z, rx, ry, rz, col, m = 0, seg = 6, ring = 4, half = false, jitter = 0, seed = 0) {
+    const pts = [];
+    const r0 = half ? Math.floor(ring / 2) : 0;
+    for (let j = r0; j <= ring; j++) {
+      const ph = (j / ring) * Math.PI, row = [];
+      for (let i = 0; i < seg; i++) {
+        const th = (i / seg) * Math.PI * 2 + (j % 2) * Math.PI / seg;
+        let k = 1;
+        if (jitter) { const h = Math.sin((i * 12.9898 + j * 78.233 + seed) * 43758.5453); k = 1 + jitter * (h - Math.floor(h) - 0.5); }
+        row.push([x + Math.sin(ph) * Math.cos(th) * rx * k, y - Math.cos(ph) * ry * k, z + Math.sin(ph) * Math.sin(th) * rz * k]);
+      }
+      pts.push(row);
+    }
+    const base = this.n;
+    for (const row of pts) for (const p of row) this.v(p[0], p[1], p[2], col, m);
+    for (let j = 0; j < pts.length - 1; j++) for (let i = 0; i < seg; i++) {
+      const a = base + j * seg + i, b = base + j * seg + (i + 1) % seg, c = b + seg, d = a + seg;
+      this.i3(a, b, c); this.i3(a, c, d);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- shaders
+const WORLD_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec2 aUV; layout(location=3) in vec4 aWin;
+uniform mat4 uVP; uniform mat4 uModel; uniform vec3 uCam;
+out vec3 vPos; out vec3 vRel; out vec4 vCol; out vec2 vUV; flat out vec4 vWin; flat out int vMat;
+void main(){
+  vec4 w = uModel * vec4(aPos,1.0);
+  vPos = w.xyz; vRel = w.xyz - uCam;
+  vCol = aCol; vUV = aUV; vWin = aWin; vMat = int(aCol.a*255.0+0.5);
+  gl_Position = uVP * vec4(vRel,1.0);
+}`;
+
+// instanced variant: per-instance offset (xyz + yaw), scale (xz, y) and colour tint/material override
+const INST_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aCol; layout(location=2) in vec2 aUV; layout(location=3) in vec4 aWin;
+layout(location=4) in vec4 aI; layout(location=5) in vec2 aS; layout(location=6) in vec4 aC;
+uniform mat4 uVP; uniform vec3 uCam;
+out vec3 vPos; out vec3 vRel; out vec4 vCol; out vec2 vUV; flat out vec4 vWin; flat out int vMat;
+void main(){
+  float c = cos(aI.w), s = sin(aI.w);
+  vec3 p = vec3(aPos.x*aS.x, aPos.y*aS.y, aPos.z*aS.x);
+  p = vec3(p.x*c + p.z*s, p.y, -p.x*s + p.z*c) + aI.xyz;
+  vPos = p; vRel = p - uCam;
+  // vertex colour alpha 255 marks "take the instance colour"
+  bool tint = aCol.a > 0.99;
+  vCol = tint ? aC : aCol; vUV = aUV; vWin = aWin; vMat = int((tint ? aC.a : aCol.a)*255.0+0.5);
+  gl_Position = uVP * vec4(vRel,1.0);
+}`;
+
+const WORLD_FS = `#version 300 es
+precision highp float;
+in vec3 vPos; in vec3 vRel; in vec4 vCol; in vec2 vUV; flat in vec4 vWin; flat in int vMat;
+uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uSky; uniform vec3 uGround; uniform vec3 uFog;
+uniform float uFogD; uniform float uNight; uniform float uTime; uniform float uClipY; uniform float uSnow; uniform float uWet;
+out vec4 o;
+float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
+float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+void main(){
+  if (vPos.y < uClipY) discard;
+  vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
+  vec3 c = vCol.rgb;
+  vec3 glow = vec3(0.0);
+  float spec = 0.0;
+  int m = vMat;
+  if (m == 8) { // see-through railing: vertical bars + top/bottom/mid rails; height comes in vWin.y (dm)
+    float top = max(vWin.y/10.0, 0.6), v = vUV.y;
+    bool bar = fract(vUV.x/0.14) < 0.26;
+    bool rail = v < 0.1 || v > top-0.1 || abs(v - top*0.5) < 0.04;
+    if (!bar && !rail && v > -0.1) discard;
+  }
+  if (m == 9) { // street-light pool (additive): warm falloff, only at night
+    float r = length(vUV);
+    float k = (1.0 - smoothstep(0.0, 1.0, r)) * uNight;
+    float d = length(vRel);
+    o = vec4(vec3(1.0, 0.72, 0.4) * k * 0.55 * exp(-d*0.004), 1.0);
+    return;
+  }
+  if (m == 6) { // bare winter crown: a twiggy dither
+    if (h31(floor(vPos*7.0)) < 0.8) discard;
+  }
+  if (m == 1 && vWin.x > 0.5) {
+    int st = int(vWin.x+0.5);
+    float fh = vWin.y/10.0, nf = vWin.z, nc = vWin.w;
+    float sp = st==2 ? 1.6 : (st==3 ? 2.6 : (st==4 ? 3.2 : (st==5 ? 4.2 : 3.1)));
+    float u = vUV.x, v = vUV.y;
+    float col = floor(u/sp), fx = fract(u/sp);
+    float fl = floor(v/fh), fy = fract(v/fh);
+    float base = c.r+c.g+c.b;
+    // subtle clapboard / brick coursing
+    if (st==3) c *= 0.93 + 0.07*step(0.5, fract(v/0.22));
+    else c *= 0.97 + 0.03*h21(floor(vec2(u*2.0+floor(v*7.0)*0.5, v*7.0)));
+    if (col >= 0.0 && col < nc && fl < nf) {
+      float ww = st==2 ? 0.46 : (st==3 ? 0.17 : (st==5 ? 0.16 : 0.2));
+      float y0 = st==2 ? 0.30 : (st==5 ? 0.12 : 0.24), y1 = st==2 ? 0.92 : (st==5 ? 0.86 : 0.80);
+      if (st==4 && fl < 0.5) { ww = 0.44; y0 = 0.08; y1 = 0.88; }
+      if (st==5) { fl = 0.0; }
+      float dx = abs(fx-0.5), inX = step(dx, ww), inY = step(y0, fy)*step(fy, y1);
+      float frame = st==2 ? 0.0 : 0.035;
+      float fX = step(dx, ww+frame), fY = step(y0-frame*1.6, fy)*step(fy, y1+frame*1.6);
+      vec3 trim = (st==1||st==3) ? vec3(0.93,0.92,0.88) : c*0.55;
+      if (fX*fY > 0.5 && inX*inY < 0.5) c = trim;
+      if (inX*inY > 0.5) {
+        float mull = (st==1||st==3) ? step(abs(fx-0.5),0.012)+step(abs(fy-(y0+y1)*0.5),0.018) : step(abs(fx-0.5)*sp, 0.03);
+        vec3 glass = mix(vec3(0.16,0.19,0.23), uSky*0.55, 0.35+0.4*n.y);
+        float rnd = h21(vec2(col, fl) + floor(vPos.xz/53.0));
+        glass += vec3(0.05)*rnd;
+        c = mix(glass, trim, min(mull,1.0));
+        spec = 0.25;
+        float lit = step(0.52, rnd);
+        glow = vec3(1.0,0.78,0.45)*lit*uNight*(1.0-min(mull,1.0))*(0.7+0.3*rnd);
+      }
+    }
+    // darken the base of walls: cheap contact shading
+    c *= mix(0.72, 1.0, smoothstep(0.0, 2.2, v));
+  }
+  if (m == 4) { // water
+    float w = sin(vPos.x*0.35+uTime*1.3)*sin(vPos.z*0.41-uTime*1.1);
+    c = mix(c, uSky, 0.32 + 0.08*w);
+    spec = 0.6;
+  }
+  if (m == 5) { c = mix(c, uSky*0.8, 0.35); spec = 0.5; }
+  if (m == 3) glow = vec3(1.0,0.85,0.55)*(0.25+uNight*2.2);
+  // snow: anything facing up turns white
+  if (uSnow > 0.0 && m != 4 && m != 3) c = mix(c, vec3(0.93,0.95,0.98), uSnow*smoothstep(0.55,0.9,n.y));
+  if (uWet > 0.0 && n.y > 0.9) c *= 1.0 - 0.25*uWet;
+  float dif = max(dot(n, uSun), 0.0);
+  float hemi = 0.5 + 0.5*n.y;
+  vec3 amb = mix(uGround, uSky, hemi);
+  vec3 lit = c*(uSunCol*dif + amb) + glow;
+  if (spec > 0.0) {
+    vec3 v = normalize(-vRel), h = normalize(uSun + v);
+    lit += uSunCol*spec*pow(max(dot(n,h),0.0), 40.0);
+  }
+  float d = length(vRel);
+  float f = 1.0 - exp(-pow(d*uFogD, 1.6));
+  o = vec4(mix(lit, uFog, clamp(f,0.0,1.0)), 1.0);
+}`;
+
+const SKY_VS = `#version 300 es
+layout(location=0) in vec2 aPos; uniform mat4 uInvVP; out vec3 vDir;
+void main(){ vec4 p = uInvVP*vec4(aPos, 1.0, 1.0); vDir = p.xyz/p.w; gl_Position = vec4(aPos, 0.999, 1.0); }`;
+const SKY_FS = `#version 300 es
+precision highp float; in vec3 vDir; uniform vec3 uSun; uniform vec3 uZen; uniform vec3 uHor; uniform vec3 uSunCol; uniform float uNight; uniform float uCloud; out vec4 o;
+float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
+void main(){
+  vec3 d = normalize(vDir);
+  float t = clamp(d.y*1.6, 0.0, 1.0);
+  vec3 c = mix(uHor, uZen, pow(t, 0.7));
+  float s = max(dot(d, uSun), 0.0);
+  c += uSunCol*(pow(s, 900.0)*6.0 + pow(s, 12.0)*0.18)*(1.0-uCloud*0.8);
+  if (uNight > 0.3 && d.y > 0.0) { vec2 g = floor(d.xz/(d.y+0.3)*260.0); float st = step(0.9965, h(g)); c += vec3(st)*(uNight-0.3)*(1.0-uCloud); }
+  if (d.y < 0.0) c = uHor*0.92;
+  o = vec4(c, 1.0);
+}`;
+
+function compile(gl, vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+  return { p, u };
+}
+
+export function createRenderer(canvas) {
+  const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', alpha: false });
+  if (!gl) throw new Error('This browser has no WebGL 2.');
+  const world = compile(gl, WORLD_VS, WORLD_FS), inst = compile(gl, INST_VS, WORLD_FS), sky = compile(gl, SKY_VS, SKY_FS);
+  const skyVao = gl.createVertexArray(); gl.bindVertexArray(skyVao);
+  const sb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sb);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  function upload(b, dynamic = false, mesh) {
+    mesh = mesh || { vao: gl.createVertexArray(), vbo: gl.createBuffer(), n: 0 };
+    gl.bindVertexArray(mesh.vao); gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b.buf, 0, b.n * STRIDE), dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, STRIDE, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, STRIDE, 16);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, STRIDE, 24);
+    mesh.ibo = mesh.ibo || gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, b.ix.subarray(0, b.ni), dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    mesh.n = b.ni;
+    return mesh;
+  }
+  // instances: Float32Array of [x,y,z,yaw, sx,sy, r,g,b,mat(as bytes)] -> 6 floats + 4 bytes = 28 bytes
+  function instances(mesh, data, count) {
+    const m = { vao: gl.createVertexArray(), base: mesh, n: mesh.n, inst: count, ibuf: gl.createBuffer() };
+    gl.bindVertexArray(m.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vbo);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, STRIDE, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, STRIDE, 16);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, false, STRIDE, 24);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.ibuf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribDivisor(4, 1);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 28, 16); gl.vertexAttribDivisor(5, 1);
+    gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, 28, 24); gl.vertexAttribDivisor(6, 1);
+    gl.bindVertexArray(null);
+    return m;
+  }
+  function setEnv(u, env, cam, VP) {
+    gl.uniformMatrix4fv(u.uVP, false, VP); gl.uniform3fv(u.uCam, cam.pos);
+    gl.uniform3fv(u.uSun, env.sun); gl.uniform3fv(u.uSunCol, env.sunLight); gl.uniform3fv(u.uSky, env.skyAmb);
+    gl.uniform3fv(u.uGround, env.groundAmb); gl.uniform3fv(u.uFog, env.fog); gl.uniform1f(u.uFogD, env.fogD);
+    gl.uniform1f(u.uNight, env.night); gl.uniform1f(u.uTime, env.time); gl.uniform1f(u.uSnow, env.snow); gl.uniform1f(u.uWet, env.wet);
+    gl.uniform1f(u.uClipY, -1e9);
+  }
+  const ID = M4.trs(0, 0, 0);
+  return {
+    gl, upload, instances,
+    frame(env, cam, passes) {
+      const w = canvas.width, h = canvas.height;
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(env.fog[0], env.fog[1], env.fog[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      const P = M4.persp(cam.fov, w / h, cam.near, cam.far), V = M4.look(cam.dir[0], cam.dir[1], cam.dir[2]);
+      const VP = M4.mul(P, V);
+      // sky
+      gl.disable(gl.DEPTH_TEST); gl.useProgram(sky.p); gl.bindVertexArray(skyVao);
+      gl.uniformMatrix4fv(sky.u.uInvVP, false, M4.inv(VP));
+      gl.uniform3fv(sky.u.uSun, env.sun); gl.uniform3fv(sky.u.uZen, env.zenith); gl.uniform3fv(sky.u.uHor, env.horizon);
+      gl.uniform3fv(sky.u.uSunCol, env.sunCol); gl.uniform1f(sky.u.uNight, env.night); gl.uniform1f(sky.u.uCloud, env.cloud);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      // world
+      let cur = null;
+      for (const ps of passes) {
+        if (ps.depth) { gl.enable(gl.DEPTH_TEST); gl.depthMask(true); } else { gl.disable(gl.DEPTH_TEST); gl.depthMask(false); }
+        if (ps.add) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); } else gl.disable(gl.BLEND);
+        for (const it of ps.items) {
+          const m = it.mesh;
+          if (!m || !m.n || it.hidden) continue;
+          const prog = m.inst ? inst : world;
+          if (cur !== prog) { cur = prog; gl.useProgram(prog.p); setEnv(prog.u, env, cam, VP); }
+          if (!m.inst) gl.uniformMatrix4fv(prog.u.uModel, false, it.model || ID);
+          gl.uniform1f(prog.u.uClipY, it.clipY ?? -1e9);
+          gl.bindVertexArray(m.vao);
+          if (m.inst) gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0, m.inst);
+          else gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);
+        }
+      }
+      gl.depthMask(true); gl.disable(gl.BLEND);
+      gl.bindVertexArray(null);
+      return VP;
+    },
+  };
+}
