@@ -1049,12 +1049,32 @@ for f in cgis('BASEMAP_Curbs'):
 log(f'{len(kerbs)} kerb lines')
 
 # ================================================================ stairs (City of Cambridge) — low slabs
-stairs = []
+stairs = []      # (rings, lo, hi, dir) — climb direction and heights measured from LiDAR ground returns
+nmeas = 0
 for f in cgis('BASEMAP_Stairs'):
     for rings in gj_polys(f['geometry']):
-        if in_box(*rings[0][0]) and abs(area(rings[0])) > 0.6:
-            stairs.append(rings[:1])
-log(f'{len(stairs)} stairs')
+        if not (in_box(*rings[0][0]) and abs(area(rings[0])) > 0.6):
+            continue
+        r = rings[0]
+        j0, i0, m = raster_mask([r], pad=0)
+        lo = hi = None; dr = 0.0
+        if m.size:
+            sl = (slice(j0, j0 + m.shape[0]), slice(i0, i0 + m.shape[1]))
+            g_ = np.where(np.isfinite(gmin[sl]), gmin[sl], top[sl])
+            jj, ii = np.nonzero(m & np.isfinite(g_))
+            if len(jj) >= 4:
+                X = GX0 + i0 + ii + 0.5; Z = GZ0 + j0 + jj + 0.5; V = g_[jj, ii]
+                A_ = np.c_[X, Z, np.ones_like(X)]
+                (a_, b_, c_), *_ = np.linalg.lstsq(A_, V, rcond=None)
+                hv = [a_ * x + b_ * z + c_ for x, z in r]
+                if 0.25 < max(hv) - min(hv) < 6 and math.hypot(a_, b_) < 1.2:
+                    lo, hi, dr = min(hv) - DATUM, max(hv) - DATUM, math.atan2(a_, b_)
+                    nmeas += 1
+        if lo is None:      # too small/flat to measure: a landing one riser high
+            gz = [dtm_at(x, z) - DATUM for x, z in r]
+            lo, hi, dr = min(gz), min(gz) + 0.17, 0.0
+        stairs.append((rings[:1], lo, hi, dr))
+log(f'{len(stairs)} stairs ({nmeas} with a measured climb)')
 
 # ================================================================ fences, walls, hedges
 # kinds: 0 iron/metal fence, 1 brick/masonry wall, 2 Harvard Yard fence (brick piers + iron), 3 hedge,
@@ -1131,7 +1151,24 @@ for e in osm:
     for piece in cut_line(g, gaps):
         fences.append((k, h, piece))
         osm_f += 1
-log(f'{len(fences)} fence/wall/hedge lines ({osm_f} from OSM)')
+YARD_POLYS = [p_ for e in osm if e.get('tags', {}).get('name') in ('Old Yard', 'Tercentenary Theatre') for p_ in polygon_of(e)]
+
+
+def inside_yard(line):
+    """True for a fence lying inside the Yard (not on its perimeter)."""
+    pts = [line[len(line) // 2]] + [((line[k - 1][0] + line[k][0]) / 2, (line[k - 1][1] + line[k][1]) / 2) for k in range(1, len(line))]
+    for poly in YARD_POLYS:
+        r = poly[0]
+        def deep(x, z):
+            return pip(x, z, r) and min(seg_dist(x, z, *r[k - 1], *r[k])[0] for k in range(len(r))) > 4.0
+        if sum(deep(x, z) for x, z in pts) >= max(1, len(pts) * 0.5):
+            return True
+    return False
+
+
+before = len(fences)
+fences = [f_ for f_ in fences if not inside_yard(f_[2])]
+log(f'{len(fences)} fence/wall/hedge lines ({osm_f} from OSM; {before - len(fences)} removed inside the Yard)')
 
 # ================================================================ trees: LiDAR crowns + species from the city inventory
 GENUS = {  # genus -> class: 0 generic broadleaf, 1 conifer, 2 maple, 3 oak, 4 linden, 5 honeylocust, 6 ginkgo,
@@ -1651,6 +1688,27 @@ def deck_at(x, z):
     return dtm_at(x, z)
 
 
+# OSM splits a bridge where the street name changes (JFK St / N. Harvard St on the Anderson Bridge): join the pieces end to end
+merged = True
+while merged:
+    merged = False
+    for a_ in bridges:
+        for b_ in bridges:
+            if a_ is b_ or abs(a_['w'] - b_['w']) > 0.5:
+                continue
+            pa, pb = a_['pts'], b_['pts']
+            close = lambda u, v: math.hypot(u[0] - v[0], u[1] - v[1]) < 0.5
+            joined = (pa + pb[1:] if close(pa[-1], pb[0]) else pa + pb[::-1][1:] if close(pa[-1], pb[-1]) else
+                      pb + pa[1:] if close(pb[-1], pa[0]) else pb[::-1] + pa[1:] if close(pb[0], pa[0]) else None)
+            if joined:
+                a_['pts'] = joined
+                if a_.get('name', -1) < 0:
+                    a_['name'] = b_.get('name', -1)
+                bridges.remove(b_)
+                merged = True
+                break
+        if merged:
+            break
 for r in bridges:
     p = r['pts']
     q = [p[0]]
@@ -1670,7 +1728,10 @@ put('BR.name', np.array([r.get('name', -1) for r in bridges], np.int16))
 
 put_lines('M', [l for _, l in markings])
 put('M.k', np.array([k for k, _ in markings], np.uint8))
-put_polys('ST', stairs)
+put_polys('ST', [s_[0] for s_ in stairs])
+put('ST.lo', np.array([dmv(s_[1]) for s_ in stairs], np.int16))
+put('ST.hi', np.array([dmv(s_[2]) for s_ in stairs], np.int16))
+put('ST.dir', np.array([int(round((s_[3] % (2 * math.pi)) / (2 * math.pi) * 256)) % 256 for s_ in stairs], np.uint8))
 put_lines('F', [l for _, _, l in fences])
 put('F.k', np.array([k for k, _, _ in fences], np.uint8))
 put('F.h', np.array([min(255, dmv(h)) for _, h, _ in fences], np.uint8))

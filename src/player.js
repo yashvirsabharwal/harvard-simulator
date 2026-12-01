@@ -27,7 +27,7 @@ export function createAvatar(R, look) {
 }
 
 // movement tuning the player can change in Settings (persisted by the UI)
-export const MOVE_DEFAULTS = { walk: 3.2, run: 7.2, jump: 1.0, gravity: 16, fly: 22, sens: 1.0, fov: 60 };
+export const MOVE_DEFAULTS = { walk: 4.2, run: 9.4, jump: 1.0, gravity: 16, fly: 28, sens: 1.0, fov: 60 };   // +30% over the first release
 
 export function createPlayer(physics, spawn, cfg = { ...MOVE_DEFAULTS }) {
   const p = {

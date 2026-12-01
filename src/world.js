@@ -208,7 +208,7 @@ export function buildWorld(W, R, opts = {}) {
 
   // ---------------- ground pass: drawn without depth, layer by layer (painter's order), each layer tiled
   const far = new Builder(64);
-  { const e = 6000; far.quad([-e, -1.5, -e], [e, -1.5, -e], [e, -1.5, e], [-e, -1.5, e], hex('#8f9681')); }   // land beyond the data
+  { const e = 6000, y = W.water - 2.5; far.quad([-e, y, -e], [e, y, -e], [e, y, e], [-e, y, e], hex('#8f9681')); }   // land beyond the data, kept below the river so no camera is ever under it
   const GL = [new Tiles(), new Tiles(), new Tiles(), new Tiles(), new Tiles()];   // base, areas, roads, surveyed surfaces, markings
   {
     // terrain base mesh (8 m), coloured from the leaf-off aerial photo where nothing else is mapped
@@ -342,19 +342,55 @@ export function buildWorld(W, R, opts = {}) {
   }
   stats.buildings = BP.length;
 
-  // stairs: low slabs with a lighter tread colour
-  const STP = polys(W, 'ST'), stc = hex('#bdb6aa');
-  for (const rings of STP) {
-    const r = rings[0], n = r.length / 2;
-    S = ST.at(r[0], r[1]);
-    let g = 1e9; for (let k = 0; k < n; k++) g = Math.min(g, H(r[k * 2], r[k * 2 + 1]));
-    const top = g + 0.45;
-    drape(S, [r], () => top, stc, 0, 0, 1e6);
+  // stairs: real ~16.5 cm risers. Bottom, top and climb direction are fitted to the LiDAR ground under each surveyed stair.
+  const STP = polys(W, 'ST'), stc = hex('#bdb6aa'), STLO = A['ST.lo'], STHI = A['ST.hi'], STD = A['ST.dir'];
+  // clip a flat ring to the band d0 <= (p·u) <= d1
+  const clipBand = (r, ux, uz, d0, d1) => {
+    let pts = []; for (let k = 0; k < r.length; k += 2) pts.push([r[k], r[k + 1]]);
+    for (const [sg, lim] of [[1, d0], [-1, -d1]]) {
+      const out = [], f = q => sg * (q[0] * ux + q[1] * uz) - lim;
+      for (let k = 0; k < pts.length; k++) {
+        const P = pts[k], Q = pts[(k + 1) % pts.length], fp = f(P), fq = f(Q);
+        if (fp >= 0) out.push(P);
+        if ((fp >= 0) !== (fq >= 0)) { const t = fp / (fp - fq); out.push([P[0] + (Q[0] - P[0]) * t, P[1] + (Q[1] - P[1]) * t]); }
+      }
+      pts = out; if (pts.length < 3) return null;
+    }
+    return new Float32Array(pts.flat());
+  };
+  const prism = (r, yb, yt, c, wc = shade(c, 0.86)) => {
+    drape(S, [r], () => yt, c, 0, 0, 1e6);
+    const n = r.length / 2;
     for (let k = 0; k < n; k++) {
       const ax = r[k * 2], az = r[k * 2 + 1], bx = r[((k + 1) % n) * 2], bz = r[((k + 1) % n) * 2 + 1];
-      S.quad([ax, g - 0.5, az], [bx, g - 0.5, bz], [bx, top, bz], [ax, top, az], shade(stc, 0.9));
+      if (Math.hypot(bx - ax, bz - az) > 0.02) S.quad([ax, yb, az], [bx, yb, bz], [bx, yt, bz], [ax, yt, az], wc);
     }
-    col.stairs.push({ r, top });
+  };
+  for (let i = 0; i < STP.length; i++) {
+    const r = STP[i][0], n = r.length / 2;
+    // hand-modelled landmarks build their own measured steps
+    { let cx = 0, cz = 0; for (let k = 0; k < n; k++) { cx += r[k * 2]; cz += r[k * 2 + 1]; } cx /= n; cz /= n;
+      if (lmClaims.some(rings => [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].some(([dx, dz]) => pipPoly(cx + dx, cz + dz, rings)))) continue;
+      const lmSt = col.stairs.filter(q => q.lm);
+      if (lmSt.some(q => pipRing(cx, cz, q.r) || (() => { let qx = 0, qz = 0; for (let k = 0; k < q.r.length; k += 2) { qx += q.r[k]; qz += q.r[k + 1]; } return pipRing(qx / (q.r.length / 2), qz / (q.r.length / 2), r); })())) continue; }
+    S = ST.at(r[0], r[1]);
+    let g = 1e9; for (let k = 0; k < n; k++) g = Math.min(g, H(r[k * 2], r[k * 2 + 1]));
+    const lo = STLO ? STLO[i] / 10 : g, hi = STHI ? STHI[i] / 10 : g + 0.45, th = STD ? STD[i] / 256 * Math.PI * 2 : 0;
+    const ux = Math.sin(th), uz = Math.cos(th), rise = hi - lo, nS = Math.max(1, Math.round(rise / 0.165));
+    const yb = Math.min(lo, g) - 0.4;
+    if (nS < 2) { prism(r, yb, Math.max(hi, g + 0.17), stc); col.stairs.push({ r, top: Math.max(hi, g + 0.17) }); continue; }
+    let d0 = 1e9, d1 = -1e9;
+    for (let k = 0; k < n; k++) { const d = r[k * 2] * ux + r[k * 2 + 1] * uz; d0 = Math.min(d0, d); d1 = Math.max(d1, d); }
+    const run = (d1 - d0) / nS;
+    for (let k = 0; k < nS; k++) {
+      // each step is the band from its nosing to the top of the flight, so the treads read as solid stone
+      const band = clipBand(r, ux, uz, d0 + k * run, d0 + (k + 1) * run + 0.001);
+      if (!band) continue;
+      const yt = lo + (k + 1) * (rise / nS);
+      prism(band, yb, yt, shade(stc, 0.97 + (k & 1) * 0.04), shade(stc, 0.84));
+    }
+    // walk it as a ramp through the nosings (smooth to climb, matches the steps within half a riser)
+    col.stairs.push({ r, top: hi, ramp: { x: 0, z: 0, s: ux, c: uz, d0: d0 + run * 0.5, d1: d1 - run * 0.5, y0: lo + rise / nS, y1: hi } });
   }
 
   // fences, walls, hedges
@@ -414,28 +450,69 @@ export function buildWorld(W, R, opts = {}) {
       const u = Math.min(1, Math.max(0, (d - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1)));
       return ys[j - 1] + (ys[j] - ys[j - 1]) * u;
     };
-    const hw = w / 2 + 0.8, dc = pal[BRC[i]], side = hex('#b9ab95');
-    for (let j = 1; j < n; j++) {
-      const ax = p[j * 2 - 2], az = p[j * 2 - 1], bx = p[j * 2], bz = p[j * 2 + 1], L = Math.hypot(bx - ax, bz - az);
-      const k = Math.max(1, Math.ceil(L / 4)), nx = -(bz - az) / L, nz = (bx - ax) / L;
-      for (let q = 0; q < k; q++) {
-        const t0 = (cum[j - 1] + L * q / k) / total, t1 = (cum[j - 1] + L * (q + 1) / k) / total;
-        const x0 = ax + (bx - ax) * q / k, z0 = az + (bz - az) * q / k, x1 = ax + (bx - ax) * (q + 1) / k, z1 = az + (bz - az) * (q + 1) / k;
-        const y0 = deckY(t0), y1 = deckY(t1);
-        S.quad([x0 + nx * hw, y0, z0 + nz * hw], [x1 + nx * hw, y1, z1 + nz * hw], [x1 - nx * hw, y1, z1 - nz * hw], [x0 - nx * hw, y0, z0 - nz * hw], dc);
-        for (const sg of [1, -1]) {
-          const ox = nx * hw * sg, oz = nz * hw * sg;
-          S.quad([x0 + ox, y0 - 1.6, z0 + oz], [x1 + ox, y1 - 1.6, z1 + oz], [x1 + ox, y1 + 1.05, z1 + oz], [x0 + ox, y0 + 1.05, z0 + oz], side);
-          col.segs.push(x0 + ox, z0 + oz, x1 + ox, z1 + oz, 0.15);
+    // masonry: the Weeks and Anderson (JFK St / N. Harvard St) bridges are red brick with limestone trim; Western Ave is concrete
+    const bname = A['BR.name'] && A['BR.name'][i] >= 0 ? W.names[A['BR.name'][i]] : '';
+    const brick = !/Western/.test(bname);
+    const hw = w / 2 + 0.8, dc = pal[BRC[i]], side = brick ? hex('#8e4636') : hex('#b9b2a4'), trim = brick ? hex('#d9d0bb') : hex('#cfc9bc');
+    const at = d => { let j = 1; while (j < n - 1 && cum[j] < d) j++; const u = Math.min(1, Math.max(0, (d - cum[j - 1]) / ((cum[j] - cum[j - 1]) || 1))); return [p[j * 2 - 2] + (p[j * 2] - p[j * 2 - 2]) * u, p[j * 2 - 1] + (p[j * 2 + 1] - p[j * 2 - 1]) * u, j]; };
+    const nrm = j => { const dx = p[j * 2] - p[j * 2 - 2], dz = p[j * 2 + 1] - p[j * 2 - 1], L = Math.hypot(dx, dz) || 1; return [-dz / L, dx / L]; };
+    const overWater = d => { const [x, z] = at(d); return water.some(w => pipPoly(x, z, w)); };
+    // the river crossing: first and last metre over water, split into spans of ~35 m with piers between
+    let wa = -1, wb = -1;
+    for (let d = 0; d <= total; d += 1) if (overWater(d)) { if (wa < 0) wa = d; wb = d; }
+    const nSp = wa < 0 ? 0 : wb - wa > 45 ? 3 : 1,   // Weeks, Anderson and Western Ave all cross in three arches
+      spL = nSp ? (wb - wa) / nSp : 1, pierH = 1.5;
+    const springY = W.water + 0.4;
+    const arch = d => {     // soffit height under the deck at distance d (deck - 0.9 where solid)
+      const top = deckY(d / total) - 0.9;
+      if (!nSp || d < wa || d > wb) return null;
+      const s = (d - wa) / spL, k = Math.min(nSp - 1, Math.floor(s)), u = s - k;
+      const e = pierH / spL, uu = (u - (k ? e : 0)) / (1 - (k ? e : 0) - (k < nSp - 1 ? e : 0));
+      if (uu <= 0 || uu >= 1) return null;
+      return springY + (top - springY) * Math.sqrt(Math.max(0, 1 - (2 * uu - 1) ** 2));
+    };
+    const STEP = 1;
+    for (let d = 0; d < total - 1e-3; d += STEP) {
+      const d1 = Math.min(total, d + STEP), [x0, z0, j0] = at(d), [x1, z1, j1] = at(d1), [nx0, nz0] = nrm(j0), [nx1, nz1] = nrm(j1);
+      const y0 = deckY(d / total), y1 = deckY(d1 / total);
+      const P = (x, z, nx, nz, o, y) => [x + nx * o, y, z + nz * o];
+      S.quad(P(x0, z0, nx0, nz0, hw, y0), P(x1, z1, nx1, nz1, hw, y1), P(x1, z1, nx1, nz1, -hw, y1), P(x0, z0, nx0, nz0, -hw, y0), dc);
+      const a0 = arch(d), a1 = arch(d1), arched = a0 !== null && a1 !== null;
+      const g0 = arched ? a0 : Math.min(y0 - 0.9, (d < wa || d > wb || wa < 0) ? H(x0, z0) - 0.3 : W.water - 0.5);
+      const g1 = arched ? a1 : Math.min(y1 - 0.9, (d1 < wa || d1 > wb || wa < 0) ? H(x1, z1) - 0.3 : W.water - 0.5);
+      for (const sg of [1, -1]) {
+        const o = hw * sg;
+        // spandrel / parapet outer face, from the arch (or the ground) to the parapet cap
+        S.quad(P(x0, z0, nx0, nz0, o, g0), P(x1, z1, nx1, nz1, o, g1), P(x1, z1, nx1, nz1, o, y1 + 1.0), P(x0, z0, nx0, nz0, o, y0 + 1.0), side);
+        // parapet inner face and limestone coping
+        const oi = (hw - 0.4) * sg, oc = (hw + 0.06) * sg, ocI = (hw - 0.46) * sg;
+        S.quad(P(x0, z0, nx0, nz0, oi, y0), P(x1, z1, nx1, nz1, oi, y1), P(x1, z1, nx1, nz1, oi, y1 + 1.0), P(x0, z0, nx0, nz0, oi, y0 + 1.0), shade(side, 0.92));
+        S.quad(P(x0, z0, nx0, nz0, oc, y0 + 1.12), P(x1, z1, nx1, nz1, oc, y1 + 1.12), P(x1, z1, nx1, nz1, ocI, y1 + 1.12), P(x0, z0, nx0, nz0, ocI, y0 + 1.12), trim);
+        for (const oo of [oc, ocI]) S.quad(P(x0, z0, nx0, nz0, oo, y0 + 1.0), P(x1, z1, nx1, nz1, oo, y1 + 1.0), P(x1, z1, nx1, nz1, oo, y1 + 1.12), P(x0, z0, nx0, nz0, oo, y0 + 1.12), trim);
+        // string course at deck level
+        const os = (hw + 0.1) * sg;
+        S.quad(P(x0, z0, nx0, nz0, os, y0 - 0.45), P(x1, z1, nx1, nz1, os, y1 - 0.45), P(x1, z1, nx1, nz1, os, y1 - 0.1), P(x0, z0, nx0, nz0, os, y0 - 0.1), trim);
+        // voussoir ring around each arch
+        if (arched) S.quad(P(x0, z0, nx0, nz0, (hw + 0.05) * sg, a0), P(x1, z1, nx1, nz1, (hw + 0.05) * sg, a1), P(x1, z1, nx1, nz1, (hw + 0.05) * sg, Math.min(a1 + 0.7, y1 - 0.45)), P(x0, z0, nx0, nz0, (hw + 0.05) * sg, Math.min(a0 + 0.7, y0 - 0.45)), trim);
+        col.segs.push(x0 + nx0 * (hw - 0.4) * sg, z0 + nz0 * (hw - 0.4) * sg, x1 + nx1 * (hw - 0.4) * sg, z1 + nz1 * (hw - 0.4) * sg, 0.2);
+      }
+      // barrel vault under the arch
+      if (arched) S.quad(P(x0, z0, nx0, nz0, hw, a0), P(x1, z1, nx1, nz1, hw, a1), P(x1, z1, nx1, nz1, -hw, a1), P(x0, z0, nx0, nz0, -hw, a0), shade(side, 0.7));
+    }
+    // piers with pointed cutwaters, standing in the river between the arches
+    for (let k = 1; k < nSp; k++) {
+      const d = wa + k * spL, [x, z, j] = at(d), [nx, nz] = nrm(j), yaw = Math.atan2(nx, nz);
+      S.box(x, z, W.water - 1.2, springY + 0.2, pierH * 0.5, hw + 0.2, yaw, side);
+      S.box(x, z, springY + 0.2, springY + 0.45, pierH * 0.5 + 0.12, hw + 0.32, yaw, trim);
+      for (const sg of [1, -1]) {
+        const bx = x + nx * (hw + 0.2) * sg, bz = z + nz * (hw + 0.2) * sg, tx = x + nx * (hw + 2.0) * sg, tz = z + nz * (hw + 2.0) * sg;
+        const ex = -nz * pierH * 0.5, ez = nx * pierH * 0.5;
+        for (const [yb, yt, c] of [[W.water - 1.2, springY + 0.2, side]]) {
+          S.quad([bx + ex, yb, bz + ez], [tx, yb, tz], [tx, yt, tz], [bx + ex, yt, bz + ez], c);
+          S.quad([tx, yb, tz], [bx - ex, yb, bz - ez], [bx - ex, yt, bz - ez], [tx, yt, tz], c);
+          S.tri([bx + ex, yt, bz + ez], [tx, yt + 0.9, tz], [bx - ex, yt, bz - ez], trim);
         }
       }
-    }
-    // piers down to the water
-    for (let t = 0.2; t < 0.85; t += 0.2) {
-      let j = 1; while (j < n - 1 && cum[j] < t * total) j++;
-      const u = (t * total - cum[j - 1]) / (cum[j] - cum[j - 1] || 1);
-      const x = p[j * 2 - 2] + (p[j * 2] - p[j * 2 - 2]) * u, z = p[j * 2 - 1] + (p[j * 2 + 1] - p[j * 2 - 1]) * u;
-      S.box(x, z, W.water - 1, deckY(t) - 0.2, hw, 1.4, Math.atan2(p[j * 2] - p[j * 2 - 2], p[j * 2 + 1] - p[j * 2 - 1]), side);
     }
     col.decks.push({ p, cum, total, hw: hw - 0.3, deckY });
   }
@@ -568,10 +645,10 @@ function landmarkCtx(S, d) {
     // walkable steps/ramps: quad = 4 [x,z] corners; height runs from y0 at distance d0 to y1 at d1 along unit (sx, sz)
     // measured from (ox, oz) — the same record the generic Widener steps use. Or pass {pts:[[d,y],…]} for a profile.
     addStairs(quad, top, ramp) {
-      const r = new Float32Array(quad.flat());
-      if (ramp && ramp.pts) d.col.stairs.push({ r, top, profile: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, pts: ramp.pts } });
-      else if (ramp) d.col.stairs.push({ r, top, ramp: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, d0: ramp.d0, d1: ramp.d1, y0: ramp.y0, y1: ramp.y1 } });
-      else d.col.stairs.push({ r, top });
+      const r = quad instanceof Float32Array ? quad : new Float32Array(quad.flat());   // [[x,z],…] or a flat ring
+      if (ramp && ramp.pts) d.col.stairs.push({ r, top, lm: 1, profile: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, pts: ramp.pts } });
+      else if (ramp) d.col.stairs.push({ r, top, lm: 1, ramp: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, d0: ramp.d0, d1: ramp.d1, y0: ramp.y0, y1: ramp.y1 } });
+      else d.col.stairs.push({ r, top, lm: 1 });
     },
     // a wall quad from (ax,az) to (bx,bz), yb..yt, with procedural windows (style 0 none, 1 sash, 2 modern, 3 house,
     // 4 shop, 5 tall church, 6 round-arched, 7 gothic, 8/9 sash with green/black shutters). Window rows are measured

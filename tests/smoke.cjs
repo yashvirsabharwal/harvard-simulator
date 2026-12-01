@@ -33,7 +33,7 @@ const step = (page, n, move, dt = 1 / 30) => page.evaluate(([n, move, dt]) => { 
   const a = await step(page, 1, null);
   const b = await step(page, 60, [0, 1, false]);
   const walked = Math.hypot(b.x - a.x, b.z - a.z);
-  ok('walks forward at walk speed', walked > 4 && walked < 8, walked.toFixed(2) + ' m in 2 s');
+  ok('walks forward at walk speed (4.2 m/s)', walked > 6.5 && walked < 10, walked.toFixed(2) + ' m in 2 s');
 
   // speed setting
   await page.evaluate(() => hs.ctx.setMove('walk', 8));

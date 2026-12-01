@@ -21,11 +21,11 @@ A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener
 | Tree species, for seasonal colour | 9,291 | Cambridge street-tree inventory, matched to crowns |
 | Sidewalks (concrete, brick, asphalt), plazas, footpaths, traffic islands | ~2,700 polys | Cambridge planimetric survey |
 | Crosswalks, lane lines, stop lines, bike lanes, parking lines | 16,146 | Cambridge pavement-marking survey |
-| Fences, walls, hedges, guardrails, the Yard fence | 7,739 | Cambridge survey, plus OSM for Harvard property |
-| Stairs | 3,875 | Cambridge survey |
+| Fences, walls, hedges, guardrails, the Yard perimeter fence | 7,732 | Cambridge survey, plus OSM for Harvard property (interior Yard fences left out) |
+| Stairs, built as individual 16.5 cm steps | 3,875 | Cambridge survey; bottom, top and climb direction fitted to the LiDAR ground under 657 of them |
 | Street and park lights (they light up at night) | 1,866 | Cambridge light inventory |
 | Benches | 930 | Cambridge bench inventory |
-| Bridge decks (Weeks, Anderson, Western Ave, N. Harvard) | 5 | OSM line, with the deck height from LiDAR class 17 |
+| Bridges (Weeks, Anderson, Western Ave) | 3 | OSM line, with the deck height from LiDAR class 17; three masonry arches, piers with cutwaters, parapets with coping |
 | Paths, roads, grass, pitches, water, place names | | OpenStreetMap |
 
 **Hand-written building specs** (`tools/specs.py`, checked against photos from Wikimedia Commons) for 67 named Harvard buildings. Each covers:
@@ -35,7 +35,7 @@ A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener
 
 Every other masonry building gets a base course and cornice by type. This is the approach Stanford's site uses for its 417 buildings.
 
-Hand-modelled on top of the data: Widener's colonnade and steps, Memorial Church's portico and steeple stages, the John Harvard statue (with the polished foot), and the house cupola colours (Lowell blue, Dunster red, Eliot white).
+Hand-modelled on top of the data, one module per building in `src/landmarks/` (Berkeley-style), each checked against photos: Widener, Langdell, Austin, Houghton, Memorial Hall and its tower, Memorial Church, Sever, Massachusetts, Harvard, Hollis, Stoughton, Holworthy and University Halls, Holden Chapel, Lowell, Eliot, Dunster, Weld and Matthews. Also the John Harvard statue (with the polished foot) and the house cupola colours.
 
 Features:
 - **Multiplayer:** see everyone else on campus, with name tags and outfits. It's peer-to-peer over WebRTC, with Nostr relays used only to find each other, so there is no server to run and Vercel hosting is enough. There is no chat.
