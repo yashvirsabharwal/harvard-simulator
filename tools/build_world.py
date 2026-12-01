@@ -1556,6 +1556,103 @@ ter[wsub] = np.minimum(ter[wsub], WATER_Z - DATUM)
 ter_dm = np.round(ter * 10).astype(np.int32)
 log(f'terrain {tnx}x{tnz} @ {TD} m, range {ter.min():.1f} .. {ter.max():.1f} m')
 
+# ================================================================ City of Cambridge 3D buildings (CyberCity 3D, ~10 cm)
+# Photogrammetric building meshes from the city's "3D Active" scene layer (tools/fetch_city3d.py + tools/city3d.py).
+# Where a city mesh covers a footprint it replaces our extruded walls and roof; the footprint stays for collision,
+# the map and styling (wall colour, window style, storeys). Allston is in Boston, so it keeps the generic buildings.
+CM_FEAT, CM_V, CM_I, CM_COVER = [], [], [], np.zeros(len(B_OUT), np.uint8)
+CMQ = 0.05                                   # vertex quantum (m)
+if os.path.exists(os.path.join(C, 'city3d.npz')):
+    cz_ = np.load(os.path.join(C, 'city3d.npz'))
+    TRI, FEAT = cz_['tri'].astype(np.float64), cz_['feat']
+    e1, e2 = TRI[:, 1] - TRI[:, 0], TRI[:, 2] - TRI[:, 0]
+    NRM = np.cross(e1, e2); NL = np.linalg.norm(NRM, axis=1); keep = NL > 1e-6
+    TRI, FEAT, NRM, NL = TRI[keep], FEAT[keep], NRM[keep], NL[keep]
+    NY = NRM[:, 1] / NL
+    cen = TRI.mean(1)
+    # vertical alignment: roofs against LiDAR building returns (EGM96 -> NAVD88 and any survey offset)
+    rj = np.floor(cen[:, 2] - GZ0).astype(int); ri = np.floor(cen[:, 0] - GX0).astype(int)
+    ok = (rj >= 0) & (rj < GNZ) & (ri >= 0) & (ri < GNX) & (np.abs(NY) > 0.9)
+    lid = np.full(len(TRI), np.nan); lid[ok] = bldz[rj[ok], ri[ok]]
+    dz_ = lid - cen[:, 1]; dz_ = dz_[np.isfinite(dz_) & (np.abs(dz_) < 6)]
+    CM_OFF = float(np.median(dz_))
+    log(f'city 3D: {len(TRI)} triangles; vertical offset to LiDAR {CM_OFF:+.2f} m (MAD {np.median(np.abs(dz_ - CM_OFF)):.2f} m)')
+    # label raster of our footprints, to match each city feature to a building
+    lab = np.zeros((GNZ, GNX), np.int32)
+    img = Image.new('I', (GNX, GNZ), 0); dr = ImageDraw.Draw(img)
+    for bi_, b in enumerate(B_OUT):
+        dr.polygon([(x - GX0, z - GZ0) for x, z in b['rings'][0]], fill=bi_ + 1)
+        for h_ in b['rings'][1:]:
+            dr.polygon([(x - GX0, z - GZ0) for x, z in h_], fill=0)
+    lab = np.array(img, np.int32)
+    cover = np.zeros((GNZ, GNX), bool)
+    order = np.argsort(FEAT, kind='stable'); TRI, FEAT, NY, cen = TRI[order], FEAT[order], NY[order], cen[order]
+    bounds = np.flatnonzero(np.diff(FEAT)) + 1
+    groups = np.split(np.arange(len(FEAT)), bounds)
+    nfeat = 0
+    for gi in groups:
+        T = TRI[gi]; ny = NY[gi]; c_ = cen[gi]
+        fx_, fz_ = c_[:, 0].mean(), c_[:, 2].mean()
+        if not in_box(fx_, fz_):
+            continue
+        T = T[ny > -0.5]; ny_ = ny[ny > -0.5]; c_ = c_[ny > -0.5]         # drop the underside
+        if len(T) < 4:
+            continue
+        T = T.copy(); T[:, :, 1] += CM_OFF - DATUM
+        # which footprint: majority label under the roof triangles
+        up = ny_ > 0.3
+        cj = np.clip(np.floor(c_[up, 2] - GZ0).astype(int), 0, GNZ - 1); ci = np.clip(np.floor(c_[up, 0] - GX0).astype(int), 0, GNX - 1)
+        labs = lab[cj, ci]; labs = labs[labs > 0]
+        bi_ = int(np.bincount(labs).argmax()) - 1 if len(labs) else -1
+        # sink the base into the ground so sloping sites have no gap
+        ymin = T[:, :, 1].min()
+        base = T[:, :, 1] < ymin + 0.25
+        if base.any():
+            bx_, bz_ = T[:, :, 0][base], T[:, :, 2][base]
+            T[:, :, 1][base] = [min(ymin, dtm_at(x, z) - DATUM) - 0.4 for x, z in zip(bx_, bz_)]
+        # roof coverage raster
+        for t_ in T[ny_ > 0.3]:
+            xs, zs = t_[:, 0] - GX0, t_[:, 2] - GZ0
+            from skimage.draw import polygon as skpoly
+            rr, cc = skpoly(zs, xs, (GNZ, GNX)); cover[rr, cc] = True
+        # weld and quantise
+        q = np.round(T.reshape(-1, 3) / CMQ).astype(np.int64)
+        uq, inv = np.unique(q, axis=0, return_inverse=True)
+        inv = inv.reshape(-1, 3)
+        inv = inv[(inv[:, 0] != inv[:, 1]) & (inv[:, 1] != inv[:, 2]) & (inv[:, 0] != inv[:, 2])]
+        if len(uq) > 65535 or not len(inv):
+            continue
+        assert np.abs(uq).max() < 32767, 'city mesh vertex out of int16 range'
+        CM_FEAT.append((bi_, len(uq), len(inv)))
+        CM_V.append(uq.astype(np.int32)); CM_I.append(inv.astype(np.uint16))
+        nfeat += 1
+    for bi_, b in enumerate(B_OUT):
+        m_ = lab == bi_ + 1
+        a_ = m_.sum()
+        if a_ and cover[m_].mean() > 0.55:
+            CM_COVER[bi_] = 1
+    log(f'city 3D: {nfeat} building meshes, {sum(f[2] for f in CM_FEAT)} triangles, {sum(f[1] for f in CM_FEAT)} vertices; '
+        f'{int(CM_COVER.sum())} of {len(B_OUT)} footprints replaced')
+
+# ================================================================ sky view factor (ambient occlusion from the LiDAR surface)
+# For every 2 m cell: how much of the sky a point 0.5 m above the ground sees, given the buildings around it
+# (16 directions, horizon out to ~100 m). The renderer darkens ambient light with it: streets, courtyards, wall bases.
+AO_D = 2
+_dsm = np.where(np.isfinite(bldz), np.maximum(bldz, dtm), dtm)
+_dsm = ndimage.maximum_filter(_dsm, 2)[::AO_D, ::AO_D]
+_g0 = dtm[::AO_D, ::AO_D] + 0.5
+_acc = np.zeros_like(_g0)
+for k in range(16):
+    th = 2 * math.pi * k / 16
+    best = np.zeros_like(_g0)
+    for r in (1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48):
+        ox, oz = int(round(math.cos(th) * r)), int(round(math.sin(th) * r))
+        sh_ = np.roll(np.roll(_dsm, -oz, 0), -ox, 1)
+        best = np.maximum(best, (sh_ - _g0) / (math.hypot(ox, oz) * AO_D))
+    _acc += np.cos(np.arctan(best)) ** 2
+SVF = (np.clip(np.round(_acc / 16 * 63), 0, 63) * 4).astype(np.uint8)    # 64 levels pack far better
+log(f'sky view factor {SVF.shape[1]}x{SVF.shape[0]} @ {AO_D} m, median {np.median(SVF) / 255:.2f}')
+
 # ================================================================ pack
 arrays = []   # (name, np array)
 
@@ -1649,6 +1746,22 @@ put('B.cor', np.array([min(255, int(round(b['cor'] * 100))) for b in B_OUT], np.
 put('B.dorm', np.array([min(255, b['dorm']) for b in B_OUT], np.uint8))
 put('B.gab', np.array([b.get('gab', 0) for b in B_OUT], np.uint8))
 put('B.top', np.array([min(65535, max(0, dmv(b['top']))) for b in B_OUT], np.uint16))   # tallest LiDAR point above ground
+_svf = SVF.astype(np.int16); _svf[:, 1:] -= SVF[:, :-1].astype(np.int16)
+put('ao', _svf.astype(np.int8))    # row-delta coded (wraps mod 256)
+if CM_FEAT:
+    put('B.cm', CM_COVER)
+    put('CM.b', np.array([f[0] for f in CM_FEAT], np.int16))
+    put('CM.nv', np.array([f[1] for f in CM_FEAT], np.uint16))
+    put('CM.nt', np.array([f[2] for f in CM_FEAT], np.uint16))
+    vv = np.concatenate(CM_V)
+    dv = vv.copy(); dv[1:] -= vv[:-1]                   # delta-coded positions, CMQ metres
+    st_ = np.cumsum([0] + [f[1] for f in CM_FEAT])[:-1]
+    dv[st_] = vv[st_]                                    # each feature starts absolute
+    assert np.abs(dv).max() < 32767
+    put('CM.v', dv.astype(np.int16))
+    ii_ = np.concatenate(CM_I).astype(np.int32)
+    di = ii_.copy().reshape(-1); di[1:] -= ii_.reshape(-1)[:-1]
+    put('CM.i', di.astype(np.int16))                    # delta-coded indices
 sh_, xn_, xp_ = [], [], []
 for b in B_OUT:
     if not b.get('tin'):
@@ -1757,6 +1870,8 @@ header = {
     'datum': round(DATUM, 2),
     'lg': [GX0, GZ0],
     'water': round(WATER_Z - DATUM, 2),
+    'cmq': CMQ,
+    'ao': {'d': AO_D, 'nx': int(SVF.shape[1]), 'nz': int(SVF.shape[0])},
     'bounds': [round(X0, 1), round(Z0, 1), round(X1, 1), round(Z1, 1)],
     'ter': {'x0': tx0, 'z0': tz0, 'd': TD, 'nx': tnx, 'nz': tnz},
     'pal': PAL,

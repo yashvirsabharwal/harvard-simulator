@@ -75,8 +75,10 @@ export function createEnv() {
     const snow = (c >= 71 && c <= 77) || c === 85 || c === 86;
     const rain = (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || c >= 95;
     const fog = c === 45 || c === 48;
+    // live weather but a leafy season picked in Settings: real snow would clash with summer trees, so it falls as rain
+    if (env.leafy && snow) return { kind: 'rain', cloud: L.cloud, precip: 'rain', i: Math.min(1, 0.35 + L.precip * 0.4), snowDepth: 0, fog };
     return { kind: snow ? 'snow' : rain ? 'rain' : fog ? 'fog' : L.cloud > 0.6 ? 'cloudy' : 'clear', cloud: L.cloud,
-      precip: snow ? 'snow' : rain ? 'rain' : null, i: snow || rain ? Math.min(1, 0.35 + L.precip * 0.4) : 0, snowDepth: L.depth || 0, fog };
+      precip: snow ? 'snow' : rain ? 'rain' : null, i: snow || rain ? Math.min(1, 0.35 + L.precip * 0.4) : 0, snowDepth: env.leafy ? 0 : L.depth || 0, fog };
   };
 
   env.update = (t) => {

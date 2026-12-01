@@ -160,12 +160,31 @@ in vec3 vPos; in vec3 vRel; in vec4 vCol; in vec2 vUV; flat in vec4 vWin; flat i
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uSky; uniform vec3 uGround; uniform vec3 uFog;
 uniform float uFogD; uniform float uNight; uniform float uTime; uniform float uClipY; uniform float uSnow; uniform float uWet;
 uniform highp sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform vec3 uShadowEye; uniform float uShadowOn; uniform float uShadowR;
+// aerial photo (MassGIS 2025) as a texture array of square tiles on the local grid: uOG = (x0, z0, tile metres, pad metres), uON = (nx, nz)
+uniform highp sampler2DArray uOrtho; uniform vec4 uOG; uniform vec2 uON; uniform float uOrthoOn; uniform float uGroundPass;
+// sky view factor baked from LiDAR (ambient occlusion): uAOG = (x0, z0, width m, depth m)
+uniform sampler2D uAO; uniform vec4 uAOG;
 out vec4 o;
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
 vec3 aces(vec3 x){ x *= 1.08; return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); }
+vec4 orthoAt(vec2 xz){       // rgb + availability
+  if (uOrthoOn <= 0.0) return vec4(0.0);
+  vec2 g = (xz - uOG.xy) / uOG.z, t = floor(g);
+  if (t.x < 0.0 || t.y < 0.0 || t.x >= uON.x || t.y >= uON.y) return vec4(0.0);
+  float k = (uOG.z + 2.0 * uOG.w);
+  vec2 uv = ((g - t) * uOG.z + uOG.w) / k, dx = dFdx(xz) / k, dy = dFdy(xz) / k;
+  return vec4(textureGrad(uOrtho, vec3(uv, t.y * uON.x + t.x), dx, dy).rgb, uOrthoOn);
+}
+float aoAt(vec2 xz){
+  if (uAOG.z <= 0.0) return 1.0;
+  vec2 uv = (xz - uAOG.xy) / uAOG.zw;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 1.0;
+  return texture(uAO, uv).r * 1.016;
+}
+float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
 float shadowAt(vec3 n){
   if (uShadowOn <= 0.0) return 1.0;
   vec4 q = uShadowVP * vec4(vPos - uShadowEye, 1.0);
@@ -278,6 +297,16 @@ void main(){
       c *= mix(1.0, (0.86 + 0.2 * h21(vec2(col, row))) * (1.0 - 0.22 * edge), near * 0.9 + 0.1);
     } else c *= 0.93 + 0.1 * vn(vPos.xz * 2.0) * (0.4 + 0.6 * near);
   }
+  // the 2025 aerial photo: real pavement, markings, stains and roofs; on grass only its light/dark pattern (it was flown in early spring)
+  if (uOrthoOn > 0.0 && (uGroundPass > 0.5 || m == 10)) {
+    vec4 ph = orthoAt(vPos.xz);
+    if (ph.a > 0.0) {
+      vec3 pc = ph.rgb;
+      if (m == 11) c *= clamp(0.55 + 1.35 * lum(pc), 0.6, 1.25);
+      else if (m == 10) { if (n.y > 0.25) c = mix(c, pc * 1.05, 0.8 * ph.a); }
+      else if (m != 4 && m != 9) c = mix(c, pc * 1.04, 0.82 * ph.a);
+    }
+  }
   if (m == 11) {   // grass and open ground: large mottling + fine blades up close
     c *= 0.88 + 0.2 * vn(vPos.xz * 0.15) + 0.08 * (vn(vPos.xz * 3.0) - 0.5) * near;
   }
@@ -309,6 +338,13 @@ void main(){
   float dif = max(dot(n, uSun), 0.0) * shadowAt(n);
   float hemi = 0.5 + 0.5*n.y;
   vec3 amb = mix(uGround, uSky, hemi);
+  // how much sky this point sees: open lawns get it all, narrow streets, courtyards and the feet of walls much less
+  float occ = 1.0;
+  if (uGroundPass > 0.5) occ = aoAt(vPos.xz);
+  else if (m == 1 || m == 5) occ = mix(aoAt(vPos.xz + n.xz * 1.5), 1.0, smoothstep(0.5, 18.0, vUV.y));
+  occ = 0.3 + 0.7 * occ;
+  amb *= occ;
+  dif *= mix(1.0, occ, 0.25);
   vec3 lit = c*(uSunCol*dif + amb) + glow;
   if (spec > 0.0) {
     vec3 v = normalize(-vRel), h = normalize(uSun + v);
@@ -404,6 +440,16 @@ export function createRenderer(canvas) {
     return SM;
   };
   shadowMap(16);
+  // aerial photo texture array (unit 1); a 1x1 placeholder until the tiles arrive
+  let ORT = null;
+  let orthoTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, orthoTex);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  // ambient-occlusion grid (unit 2)
+  const aoTex = gl.createTexture(); let AOG = new Float32Array([0, 0, 0, 0]);
+  gl.bindTexture(gl.TEXTURE_2D, aoTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
   const skyVao = gl.createVertexArray(); gl.bindVertexArray(skyVao);
   const sb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sb);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -452,10 +498,38 @@ export function createRenderer(canvas) {
     gl.uniform1f(u.uShadowOn, env.shadow ? env.shadow.strength : 0);
     if (env.shadow) { gl.uniformMatrix4fv(u.uShadowVP, false, env.shadow.VP); gl.uniform3fv(u.uShadowEye, env.shadow.eye); }
     gl.uniform1i(u.uShadow, 0);
+    if (u.uAO) { gl.uniform1i(u.uAO, 2); gl.uniform4fv(u.uAOG, AOG); }
+    if (u.uOrtho) { gl.uniform1i(u.uOrtho, 1); gl.uniform1f(u.uOrthoOn, ORT ? ORT.on : 0); if (ORT) { gl.uniform4f(u.uOG, ORT.x0, ORT.z0, ORT.s, ORT.pad); gl.uniform2f(u.uON, ORT.nx, ORT.nz); } }
   }
   const ID = M4.trs(0, 0, 0);
   return {
     gl, upload, instances,
+    // aerial photo tiles: meta from public/data/ortho/meta.json, images in meta.files order (ImageBitmap/HTMLImageElement)
+    setOrtho(meta, images, size) {
+      const n = size || meta.n, L = images.length;
+      const levels = Math.floor(Math.log2(n)) + 1;
+      // immutable storage can't be resized, so make a fresh texture for the real tiles
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, gl.RGBA8, n, n, L);
+      images.forEach((im, k) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, n, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, im));
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      gl.deleteTexture(orthoTex); orthoTex = t;
+      ORT = { on: 1, x0: meta.x0, z0: meta.z0, s: meta.s, pad: meta.pad, nx: meta.nx, nz: meta.nz };
+    },
+    setAO(data, nx, nz, x0, z0, d) {
+      gl.bindTexture(gl.TEXTURE_2D, aoTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, nx, nz, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      AOG = new Float32Array([x0, z0, nx * d, nz * d]);
+    },
+    setOrthoOn(v) { if (ORT) ORT.on = v ? 1 : 0; },
     drop(m) { if (!m) return; gl.deleteVertexArray(m.vao); if (m.ibuf) gl.deleteBuffer(m.ibuf); },
     frame(env, cam, passes, shadow) {
       const w = canvas.width, h = canvas.height;
@@ -483,6 +557,8 @@ export function createRenderer(canvas) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         env.shadow = { VP: shadow.VP, eye: shadow.eye, strength: shadow.strength };
       }
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, aoTex);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, orthoTex);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, SM.tex);
       gl.viewport(0, 0, w, h);
       gl.clearColor(env.fog[0], env.fog[1], env.fog[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -506,6 +582,7 @@ export function createRenderer(canvas) {
           if (cur !== prog) { cur = prog; gl.useProgram(prog.p); setEnv(prog.u, env, cam, VP); }
           if (!m.inst) gl.uniformMatrix4fv(prog.u.uModel, false, it.model || ID);
           gl.uniform1f(prog.u.uClipY, it.clipY ?? -1e9);
+          if (prog.u.uGroundPass) gl.uniform1f(prog.u.uGroundPass, ps.depth ? 0 : 1);
           gl.bindVertexArray(m.vao);
           if (m.inst) gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0, m.inst);
           else gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);

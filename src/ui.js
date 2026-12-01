@@ -190,7 +190,7 @@ export function createUI(W, ctx) {
   };
   row('Time', [['live', 'Now'], [7, 'Morning'], [12.5, 'Noon'], [16.3, 'Golden'], [21, 'Night']], () => ctx.env.mode, v => { ctx.env.mode = v; });
   row('Weather', [['live', 'Live'], ['clear', 'Clear'], ['cloudy', 'Cloudy'], ['rain', 'Rain'], ['snow', 'Snow']], () => ctx.env.weatherMode, v => { ctx.env.weatherMode = v; });
-  row('Season', [['live', 'Today'], [1, 'Spring'], [2, 'Summer'], [3, 'Autumn'], [0, 'Winter']], () => ctx.seasonMode, v => ctx.setSeason(v));
+  row('Season', [[2, 'Summer'], [1, 'Spring'], ['live', 'Today'], [3, 'Autumn'], [0, 'Winter']], () => ctx.seasonMode, v => ctx.setSeason(v));
   row('Quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], () => ctx.quality, v => ctx.setQuality(v));
   const slider = (id, label, key, min, max, step, fmt) => {
     const r = el('div', 'row slider'), lab = el('label', null, label), out = el('output');

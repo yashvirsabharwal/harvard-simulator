@@ -40,15 +40,33 @@ async function main() {
   const physics = createPhysics(world, W);
   console.info('world built in', Math.round(performance.now() - t0), 'ms', world.stats);
 
+  // sky view factor (ambient occlusion), row-delta coded mod 256
+  if (W.A.ao && W.ao) {
+    const { nx, nz, d } = W.ao, src = W.A.ao, ao = new Uint8Array(nx * nz);
+    for (let j = 0; j < nz; j++) { let acc = 0; for (let i = 0; i < nx; i++) { acc = (acc + src[j * nx + i]) & 255; ao[j * nx + i] = acc; } }
+    R.setAO(ao, nx, nz, W.lg[0], W.lg[1], d);
+  }
+  // the 2025 aerial photo, streamed in after the world is up (about 6 MB); phones get half-resolution tiles
+  (async () => {
+    try {
+      const v = globalThis.__dataV || 1, meta = await (await fetch(`data/ortho/meta.json?v=${v}`)).json();
+      const small = matchMedia('(pointer: coarse)').matches || store.get('quality', 1) === 0, n = small ? meta.n / 2 : meta.n;
+      const imgs = await Promise.all(meta.files.map(async f => createImageBitmap(await (await fetch(`data/ortho/${f}?v=${v}`)).blob(), small ? { resizeWidth: n, resizeHeight: n, resizeQuality: 'high' } : {})));
+      R.setOrtho(meta, imgs, n);
+      for (const im of imgs) im.close && im.close();
+    } catch (e) { console.warn('aerial photo unavailable', e); }
+  })();
+
   const env = createEnv();
   env.fetchWeather();
   setInterval(() => env.fetchWeather(), 15 * 60e3);
 
   // trees follow the real season unless the player picks one
-  let seasonMode = store.get('season', 'live'), trees = [];
+  let seasonMode = store.get('season', 2), trees = [];   // summer by default; 'live' follows the date
   const applySeason = () => {
     const p = bostonParts();
     const s = seasonMode === 'live' ? seasonFor(new Date(p.y, p.mo, p.d)) : seasonMode;
+    env.leafy = s !== 0;
     for (const g of trees) for (const m of g.meshes) if (m) R.drop(m);
     trees = world.inst.trees(s);
   };
