@@ -88,10 +88,10 @@ const step = (page, n, move, dt = 1 / 30) => page.evaluate(([n, move, dt]) => { 
   const steps = await page.evaluate(() => {
     const c = hs.W.lm.find(l => l[0] === 'colonnade'); const s = Math.sin(c[3]), co = Math.cos(c[3]);
     const g = hs.world.H(c[1], c[2]);
-    const r = hs.physics.ground(c[1] + s * 1.0, c[2] + co * 1.0, g + 3);
-    return r.g - g;
+    const far = hs.physics.ground(c[1] + s * 14, c[2] + co * 14, 50).g, near = hs.physics.ground(c[1] + s * 0.5, c[2] + co * 0.5, 50).g;
+    return near - far;
   });
-  ok('Widener steps have height', steps > 1.5, steps.toFixed(2) + ' m');
+  ok('Widener steps climb to the portico (LiDAR: ~3.3 m)', steps > 2.5 && steps < 4.5, steps.toFixed(2) + ' m');
 
   // foot rub
   const rub = await page.evaluate(() => {

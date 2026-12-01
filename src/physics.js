@@ -45,7 +45,12 @@ export function createPhysics(world, W) {
     for (const s of c.st) {
       if (!pipRing(x, z, s.r)) continue;
       let t = s.top;
-      if (s.ramp) {
+      if (s.profile) {
+        const pr = s.profile, d = (x - pr.x) * pr.s + (z - pr.z) * pr.c, P = pr.pts;
+        t = P[0][1];
+        for (let k = 1; k < P.length; k++) if (d >= P[k - 1][0]) t = d >= P[k][0] ? P[k][1] : P[k - 1][1] + (P[k][1] - P[k - 1][1]) * (d - P[k - 1][0]) / (P[k][0] - P[k - 1][0]);
+        if (d < P[0][0]) t = s.top;
+      } else if (s.ramp) {
         const r = s.ramp, d = (x - r.x) * r.s + (z - r.z) * r.c;
         t = d <= r.d0 ? r.y0 : d >= r.d1 ? r.y1 : r.y0 + (r.y1 - r.y0) * (d - r.d0) / (r.d1 - r.d0);
       }

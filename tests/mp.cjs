@@ -1,6 +1,10 @@
 // Two real game clients must see each other: node tests/mp.cjs [url]
 const { chromium } = require('playwright');
 const URL = process.argv[2] || 'http://localhost:8080/';
+// In this container two software-rendered (SwiftShader) game clients run at well under 1 fps and
+// every async WebRTC/crypto step waits for a frame, so the handshake takes ~1 min here (about a
+// second on a real GPU). Hence the generous limit.
+const WAIT_MS = Number(process.env.WAIT_MS || 180000);
 (async () => {
   // two clients on one machine: let WebRTC use plain local addresses (real users connect over STUN)
   const b = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
@@ -16,7 +20,7 @@ const URL = process.argv[2] || 'http://localhost:8080/';
   };
   const A = await open('Alice', -10), B = await open('Bob', 10);
   const t0 = Date.now(); let seen = false;
-  while (Date.now() - t0 < 90000) {
+  while (Date.now() - t0 < WAIT_MS) {
     const [a, bb] = await Promise.all([A.p.evaluate(() => hs.net ? hs.net.count() : -1), B.p.evaluate(() => hs.net ? hs.net.count() : -1)]);
     if (a >= 1 && bb >= 1) { seen = true; break; }
     if (process.env.DEBUG) console.log(JSON.stringify(await A.p.evaluate(() => hs.net?.debug?.())), JSON.stringify(await B.p.evaluate(() => hs.net?.debug?.())));
@@ -25,13 +29,19 @@ const URL = process.argv[2] || 'http://localhost:8080/';
   console.log(seen ? `PASS both clients see each other after ${((Date.now() - t0) / 1000).toFixed(1)} s` : 'FAIL clients never met');
   if (seen) {
     await B.p.evaluate(() => { for (let i = 0; i < 60; i++) hs.player.update(1 / 30, [0, 1, false]); });
-    await A.p.waitForTimeout(2500);
-    const v = await A.p.evaluate(() => { const q = [...hs.net.peers.values()][0]; return q && { name: q.name, x: q.x, z: q.z, tag: document.querySelector('.tag')?.textContent, online: document.querySelector('.online')?.textContent }; });
     const bp = await B.p.evaluate(() => ({ x: hs.player.x, z: hs.player.z }));
+    // poll: at <1 fps each side needs a few frames to send / receive / interpolate the new pose
+    let v; const t1 = Date.now();
+    do {
+      await A.p.waitForTimeout(1000);
+      v = await A.p.evaluate(() => { const q = [...hs.net.peers.values()][0]; return q && { name: q.name, x: q.x, z: q.z, tag: document.querySelector('.tag')?.textContent, online: document.querySelector('.online')?.textContent }; });
+    } while (Date.now() - t1 < 30000 && !(v && Math.hypot(v.x - bp.x, v.z - bp.z) < 1.5));
     console.log(v && v.name === 'Bob' ? 'PASS name arrives' : 'FAIL name', JSON.stringify(v));
     console.log(v && Math.hypot(v.x - bp.x, v.z - bp.z) < 1.5 ? 'PASS remote position tracks the other player' : 'FAIL position', JSON.stringify(bp));
     await A.p.screenshot({ path: process.env.SHOT || '/tmp/mp.png' });
   }
+  const fps = await Promise.all([A.p, B.p].map(p => p.evaluate(() => new Promise(r => { let n = 0; const t = performance.now(); const f = () => (++n, performance.now() - t < 5000 ? requestAnimationFrame(f) : r(n / 5)); requestAnimationFrame(f); }))));
+  console.log('measured fps A/B', fps.map(f => f.toFixed(1)).join(' / '));
   console.log('errors', A.errs.concat(B.errs).join(' | ') || 'none');
   await b.close();
 })();

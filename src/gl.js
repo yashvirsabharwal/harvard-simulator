@@ -6,6 +6,7 @@ export const M4 = {
     const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
     return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
   },
+  ortho(r, n, f) { return new Float32Array([1 / r, 0, 0, 0, 0, 1 / r, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1]); },
   // view matrix for a camera at the ORIGIN (we render camera-relative to keep float precision)
   look(dx, dy, dz) {
     let fx = dx, fy = dy, fz = dz; const fl = Math.hypot(fx, fy, fz); fx /= fl; fy /= fl; fz /= fl;
@@ -47,7 +48,7 @@ export const M4 = {
 // ---------------------------------------------------------------- vertex builder
 // layout (28 bytes): pos f32x3 | colour u8x4 (rgb + material) | uv f32x2 | win u8x4 (style, floor dm, floors, cols)
 export const STRIDE = 28;
-export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8 };
+export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8, POOL: 9, ROOF: 10, GRASS: 11, ASPHALT: 12, PAVERS: 13, CONCRETE: 14 };
 
 export class Builder {
   constructor(cap = 1 << 14) {
@@ -158,13 +159,33 @@ precision highp float;
 in vec3 vPos; in vec3 vRel; in vec4 vCol; in vec2 vUV; flat in vec4 vWin; flat in int vMat;
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uSky; uniform vec3 uGround; uniform vec3 uFog;
 uniform float uFogD; uniform float uNight; uniform float uTime; uniform float uClipY; uniform float uSnow; uniform float uWet;
+uniform highp sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform vec3 uShadowEye; uniform float uShadowOn; uniform float uShadowR;
 out vec4 o;
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+  return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); }
+float shadowAt(vec3 n){
+  if (uShadowOn <= 0.0) return 1.0;
+  vec4 q = uShadowVP * vec4(vPos - uShadowEye, 1.0);
+  vec3 p = q.xyz / q.w * 0.5 + 0.5;
+  if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;
+  float ndl = clamp(dot(n, uSun), 0.0, 1.0);
+  float bias = 0.0006 + 0.0025 * (1.0 - ndl);
+  vec2 t = 1.0 / vec2(textureSize(uShadow, 0));
+  float s = 0.0;
+  for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) s += texture(uShadow, vec3(p.xy + vec2(i, j) * t * 1.2, p.z - bias));
+  s /= 9.0;
+  vec2 e = min(p.xy, 1.0 - p.xy);
+  float fade = smoothstep(0.0, 0.08, min(e.x, e.y));
+  return mix(1.0, s, uShadowOn * fade);
+}
 void main(){
   if (vPos.y < uClipY) discard;
   vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
   vec3 c = vCol.rgb;
+  float dist = length(vRel);
+  float near = 1.0 - smoothstep(14.0, 55.0, dist);   // fine detail fades out before it can shimmer
   vec3 glow = vec3(0.0);
   float spec = 0.0;
   int m = vMat;
@@ -192,9 +213,17 @@ void main(){
     float col = floor(u/sp), fx = fract(u/sp);
     float fl = floor(v/fh), fy = fract(v/fh);
     float base = c.r+c.g+c.b;
-    // subtle clapboard / brick coursing
+    bool brick = c.r > c.g * 1.18 && c.r > c.b * 1.22;
     if (st==3) c *= 0.93 + 0.07*step(0.5, fract(v/0.22));
-    else c *= 0.97 + 0.03*h21(floor(vec2(u*2.0+floor(v*7.0)*0.5, v*7.0)));
+    else if (brick) {
+      // running-bond brick: 20 x 7.5 cm courses with light mortar, each brick slightly different
+      float row = floor(v / 0.0755), off = mod(row, 2.0) * 0.1;
+      vec2 bf = vec2(fract((u + off) / 0.2), fract(v / 0.0755));
+      float mortar = max(1.0 - step(0.055, bf.x), 1.0 - step(0.13, bf.y));
+      vec3 bc = c * (0.86 + 0.26 * h21(vec2(floor((u + off) / 0.2), row)));
+      vec3 mc = mix(c, vec3(0.80, 0.77, 0.71), 0.62);
+      c = mix(c * (0.97 + 0.06 * vn(vec2(u, v) * 0.7)), mix(bc, mc, mortar), near);
+    } else c *= (0.95 + 0.05 * vn(vec2(u, v) * 1.3)) * (1.0 - 0.05 * near * step(0.985, fract(v / 1.5)));   // stone/concrete: panel joints
     if (col >= 0.0 && col < nc && fl < nf) {
       float ww = st==2 ? 0.46 : (st==3 ? 0.17 : (st==5 ? 0.16 : 0.2));
       float y0 = st==2 ? 0.30 : (st==5 ? 0.12 : 0.24), y1 = st==2 ? 0.92 : (st==5 ? 0.86 : 0.80);
@@ -205,6 +234,8 @@ void main(){
       float fX = step(dx, ww+frame), fY = step(y0-frame*1.6, fy)*step(fy, y1+frame*1.6);
       vec3 trim = (st==1||st==3) ? vec3(0.93,0.92,0.88) : c*0.55;
       if (fX*fY > 0.5 && inX*inY < 0.5) c = trim;
+      // limestone sill and flat lintel around Georgian windows on brick
+      if (st==1 && brick && dx < ww + 0.06 && ((fy > y1 + frame*1.6 && fy < y1 + frame*1.6 + 0.05) || (fy < y0 - frame*1.6 && fy > y0 - frame*1.6 - 0.035))) c = vec3(0.84, 0.81, 0.74);
       if (inX*inY > 0.5) {
         float mull = (st==1||st==3) ? step(abs(fx-0.5),0.012)+step(abs(fy-(y0+y1)*0.5),0.018) : step(abs(fx-0.5)*sp, 0.03);
         vec3 glass = mix(vec3(0.16,0.19,0.23), uSky*0.55, 0.35+0.4*n.y);
@@ -219,6 +250,30 @@ void main(){
     // darken the base of walls: cheap contact shading
     c *= mix(0.72, 1.0, smoothstep(0.0, 2.2, v));
   }
+  if (m == 10) {   // roofs: slate courses on slopes, gravel on flat roofs
+    if (n.y < 0.97) {
+      vec2 tg = normalize(vec2(-n.z, n.x) + 1e-5);
+      float r = vPos.y / 0.2, row = floor(r);
+      float col = floor((dot(vPos.xz, tg) + mod(row, 2.0) * 0.15) / 0.3);
+      float edge = 1.0 - step(0.1, fract(r));
+      c *= mix(1.0, (0.86 + 0.2 * h21(vec2(col, row))) * (1.0 - 0.22 * edge), near * 0.9 + 0.1);
+    } else c *= 0.93 + 0.1 * vn(vPos.xz * 2.0) * (0.4 + 0.6 * near);
+  }
+  if (m == 11) {   // grass and open ground: large mottling + fine blades up close
+    c *= 0.88 + 0.2 * vn(vPos.xz * 0.15) + 0.08 * (vn(vPos.xz * 3.0) - 0.5) * near;
+  }
+  if (m == 12) {   // asphalt: aggregate speckle, patches
+    c *= 0.93 + 0.1 * vn(vPos.xz * 0.3) + 0.1 * (h21(floor(vPos.xz * 12.0)) - 0.5) * near;
+  }
+  if (m == 13) {   // brick pavers (Harvard Square sidewalks): herringbone-ish running bond
+    float row = floor(vPos.z / 0.1), off = mod(row, 2.0) * 0.1;
+    vec2 bf = vec2(fract((vPos.x + off) / 0.2), fract(vPos.z / 0.1));
+    float j = max(1.0 - step(0.06, bf.x), 1.0 - step(0.1, bf.y));
+    c = mix(c, mix(c * (0.85 + 0.25 * h21(vec2(floor((vPos.x + off) / 0.2), row))), c * 0.72, j), near);
+  }
+  if (m == 14) {   // concrete slabs
+    c *= 0.95 + 0.07 * h21(floor(vPos.xz / 1.5)) + 0.05 * (vn(vPos.xz * 4.0) - 0.5) * near;
+  }
   if (m == 4) { // water
     float w = sin(vPos.x*0.35+uTime*1.3)*sin(vPos.z*0.41-uTime*1.1);
     c = mix(c, uSky, 0.32 + 0.08*w);
@@ -229,7 +284,7 @@ void main(){
   // snow: anything facing up turns white
   if (uSnow > 0.0 && m != 4 && m != 3) c = mix(c, vec3(0.93,0.95,0.98), uSnow*smoothstep(0.55,0.9,n.y));
   if (uWet > 0.0 && n.y > 0.9) c *= 1.0 - 0.25*uWet;
-  float dif = max(dot(n, uSun), 0.0);
+  float dif = max(dot(n, uSun), 0.0) * shadowAt(n);
   float hemi = 0.5 + 0.5*n.y;
   vec3 amb = mix(uGround, uSky, hemi);
   vec3 lit = c*(uSunCol*dif + amb) + glow;
@@ -240,6 +295,19 @@ void main(){
   float d = length(vRel);
   float f = 1.0 - exp(-pow(d*uFogD, 1.6));
   o = vec4(mix(lit, uFog, clamp(f,0.0,1.0)), 1.0);
+}`;
+
+// shadow-map depth pass: same vertex shaders, a fragment shader that only honours cut-outs
+const DEPTH_FS = `#version 300 es
+precision highp float;
+in vec3 vPos; in vec3 vRel; in vec4 vCol; in vec2 vUV; flat in vec4 vWin; flat in int vMat;
+out vec4 o;
+float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+void main(){
+  if (vMat == 9 || vMat == 3) discard;
+  if (vMat == 6 && h31(floor(vPos*7.0)) < 0.8) discard;
+  if (vMat == 8) { float top = max(vWin.y/10.0, 0.6), v = vUV.y; if (!(fract(vUV.x/0.14) < 0.26 || v < 0.1 || v > top-0.1)) discard; }
+  o = vec4(1.0);
 }`;
 
 const SKY_VS = `#version 300 es
@@ -255,7 +323,7 @@ void main(){
   float s = max(dot(d, uSun), 0.0);
   c += uSunCol*(pow(s, 900.0)*6.0 + pow(s, 12.0)*0.18)*(1.0-uCloud*0.8);
   if (uNight > 0.3 && d.y > 0.0) { vec2 g = floor(d.xz/(d.y+0.3)*260.0); float st = step(0.9965, h(g)); c += vec3(st)*(uNight-0.3)*(1.0-uCloud); }
-  if (d.y < 0.0) c = uHor*0.92;
+  if (d.y < 0.0) c = uHor;
   o = vec4(c, 1.0);
 }`;
 
@@ -277,6 +345,27 @@ export function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance', alpha: false });
   if (!gl) throw new Error('This browser has no WebGL 2.');
   const world = compile(gl, WORLD_VS, WORLD_FS), inst = compile(gl, INST_VS, WORLD_FS), sky = compile(gl, SKY_VS, SKY_FS);
+  const dWorld = compile(gl, WORLD_VS, DEPTH_FS), dInst = compile(gl, INST_VS, DEPTH_FS);
+  // shadow map: depth texture with hardware comparison (PCF in the shader)
+  let SM = null;
+  const shadowMap = size => {
+    if (SM && SM.size === size) return SM;
+    if (SM) { gl.deleteTexture(SM.tex); gl.deleteFramebuffer(SM.fbo); }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    SM = { tex, fbo, size };
+    return SM;
+  };
+  shadowMap(16);
   const skyVao = gl.createVertexArray(); gl.bindVertexArray(skyVao);
   const sb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sb);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -322,13 +411,41 @@ export function createRenderer(canvas) {
     gl.uniform3fv(u.uGround, env.groundAmb); gl.uniform3fv(u.uFog, env.fog); gl.uniform1f(u.uFogD, env.fogD);
     gl.uniform1f(u.uNight, env.night); gl.uniform1f(u.uTime, env.time); gl.uniform1f(u.uSnow, env.snow); gl.uniform1f(u.uWet, env.wet);
     gl.uniform1f(u.uClipY, -1e9);
+    gl.uniform1f(u.uShadowOn, env.shadow ? env.shadow.strength : 0);
+    if (env.shadow) { gl.uniformMatrix4fv(u.uShadowVP, false, env.shadow.VP); gl.uniform3fv(u.uShadowEye, env.shadow.eye); }
+    gl.uniform1i(u.uShadow, 0);
   }
   const ID = M4.trs(0, 0, 0);
   return {
     gl, upload, instances,
     drop(m) { if (!m) return; gl.deleteVertexArray(m.vao); if (m.ibuf) gl.deleteBuffer(m.ibuf); },
-    frame(env, cam, passes) {
+    frame(env, cam, passes, shadow) {
       const w = canvas.width, h = canvas.height;
+      env.shadow = null;
+      if (shadow && shadow.items.length) {
+        const sm = shadowMap(shadow.size);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, sm.fbo);
+        gl.viewport(0, 0, sm.size, sm.size);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.BLEND);
+        gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3);
+        let curP = null;
+        for (const it of shadow.items) {
+          const m = it.mesh;
+          if (!m || !m.n) continue;
+          const prog = m.inst ? dInst : dWorld;
+          if (curP !== prog) { curP = prog; gl.useProgram(prog.p); gl.uniformMatrix4fv(prog.u.uVP, false, shadow.VP); gl.uniform3fv(prog.u.uCam, shadow.eye); }
+          if (!m.inst) gl.uniformMatrix4fv(prog.u.uModel, false, it.model || ID);
+          if (prog.u.uClipY) gl.uniform1f(prog.u.uClipY, -1e9);
+          gl.bindVertexArray(m.vao);
+          if (m.inst) gl.drawElementsInstanced(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0, m.inst);
+          else gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0);
+        }
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        env.shadow = { VP: shadow.VP, eye: shadow.eye, strength: shadow.strength };
+      }
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, SM.tex);
       gl.viewport(0, 0, w, h);
       gl.clearColor(env.fog[0], env.fog[1], env.fog[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const P = M4.persp(cam.fov, w / h, cam.near, cam.far), V = M4.look(cam.dir[0], cam.dir[1], cam.dir[2]);

@@ -195,11 +195,27 @@ async function main() {
       items3d.push(...avatarItems(avatarFor(p.look), { x: p.x, y: p.y, z: p.z, yaw: p.yaw, speed: p.speed, phase: p.phase, run: p.speed > 4.5, fly: p.fly, surf: p.swim ? 'water' : 'land' }));
     }
     stat.drawn = drawn; stat.tiles = total;
+    // sun shadows around the player (off on the Fast setting and when the sun is low or behind clouds)
+    let shadow = null;
+    const sunUp = env.sun[1];
+    if (quality > 0 && env.night < 0.6 && sunUp > 0.08 && env.cloud < 0.92) {
+      const Rr = quality === 2 ? 170 : 115, N = quality === 2 ? 4096 : 2048, texel = 2 * Rr / N;
+      const ctr = playing ? [player.x, player.y, player.z] : [40, world.H(40, -40), -40];
+      const cx = Math.round(ctr[0] / texel) * texel, cz = Math.round(ctr[2] / texel) * texel;
+      const eye = [cx + env.sun[0] * 700, ctr[1] + env.sun[1] * 700, cz + env.sun[2] * 700];
+      const sVP = M4.mul(M4.ortho(Rr, 1, 1500), M4.look(-env.sun[0], -env.sun[1], -env.sun[2]));
+      const items = [];
+      const near = t => boxDist(t.min, t.max, [cx, 0, cz]) < Rr + 30;
+      for (const tile of world.static) if (near(tile)) items.push(tile);
+      for (const g of trees) if (near(g)) for (const mm of g.meshes) if (mm) items.push({ mesh: mm });
+      for (const it of items3d) if (it.model) items.push(it);
+      shadow = { items, VP: sVP, eye, size: N, strength: Math.min(1, (sunUp - 0.08) * 8) * (1 - env.cloud * 0.6) };
+    }
     const VPr = R.frame(env, camR, [
       { depth: false, items: ground },
       { depth: false, add: true, items: [{ mesh: world.inst.pools, hidden: env.night < 0.05 }] },
       { depth: true, items: items3d },
-    ]);
+    ], shadow);
     if (playing && net) ui.drawTags(net.peers, VPr, cam.pos, canvas);
     precip.draw(env, dt, 0);
     if (++frames === 3) { bar.style.transform = 'scaleX(1)'; document.getElementById('boot').classList.add('done'); title.ready(); }

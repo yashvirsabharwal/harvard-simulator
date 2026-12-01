@@ -1191,7 +1191,30 @@ if mc and wid:
     (mx, mz), (nx, nz), half = face_toward(mc['rings'], *wid['c'])
     lm.append(['portico', mx + nx * 2.2, mz + nz * 2.2, math.atan2(nx, nz), min(half, 9), mc['wall']])
     (mx, mz), (nx, nz), half = face_toward(wid['rings'], *mc['c'])
-    lm.append(['colonnade', mx + nx * 2.6, mz + nz * 2.6, math.atan2(nx, nz), min(half * 0.62, 30), wid['wall']])
+    # measure the portico and the front steps from the LiDAR instead of guessing: sample along the outward normal
+    ux, uz = -nz, nx
+    halfc = min(half * 0.62, 30)
+
+    def prof(arr, d):
+        v = []
+        for a_ in (-halfc * 0.6, -halfc * 0.3, 0, halfc * 0.3, halfc * 0.6):
+            j, i = cell(mx + ux * a_ + nx * d, mz + uz * a_ + nz * d)
+            q = arr[j, i]
+            if np.isfinite(q):
+                v.append(float(q))
+        return float(np.median(v)) if v else None
+    ds = [k * 0.5 for k in range(-12, 31)]
+    tops = [prof(top, d) for d in ds]
+    gnds = [prof(gmin, d) for d in ds]
+    # facade: last sample (going outward) still at roof height; column zone: the portico roof beyond it
+    face_d = max((d for d, t in zip(ds, tops) if t is not None and t - DATUM > wid['wall'] - 3 and d < 4), default=0.0)
+    col = [(d, t) for d, t in zip(ds, tops) if t is not None and face_d < d < face_d + 4 and 8 < t - DATUM < wid['wall'] - 2]
+    col_d = sum(d for d, _ in col) / len(col) if col else face_d + 1.5
+    col_top = float(np.median([t for _, t in col])) - DATUM if col else wid['wall'] * 0.75
+    steps = [(d, round(g - DATUM, 2)) for d, g in zip(ds, gnds) if g is not None and d > col_d - 0.5]
+    lm.append(['colonnade', round(mx, 2), round(mz, 2), round(math.atan2(nx, nz), 4), round(halfc, 2), round(wid['wall'], 2),
+               round(col_d, 2), round(col_top, 2), [v for st in steps for v in st]])
+    log(f'Widener portico: facade d={face_d}, columns d={col_d:.1f} top {col_top:.1f} m, steps {steps[0][1]:.1f} -> {steps[-1][1]:.1f} m over {steps[-1][0] - steps[0][0]:.1f} m')
 mh = bld('Memorial Hall Tower')
 if mh:
     x, z, h = peak_near(*mh['c'], 10)
@@ -1567,7 +1590,7 @@ header = {
     'gk': [k for k, _ in GROUND],
     'gc': [c for _, c in GROUND],
     'afterRoads': AFTER_ROADS,
-    'lm': [[v if isinstance(v, str) else round(v, 2) for v in l] for l in lm],
+    'lm': [[v if isinstance(v, (str, list)) else round(v, 2) for v in l] for l in lm],
     'lb': labels,
     'na': [a[0] for a in named_areas],
     'pl': places,

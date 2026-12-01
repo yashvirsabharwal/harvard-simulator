@@ -229,21 +229,25 @@ export function buildWorld(W, R, opts = {}) {
       const ni = Math.min(CH, nx - 1 - ci) + 1, nj = Math.min(CH, nz - 1 - cj) + 1;
       for (let j = 0; j < nj; j++) for (let i = 0; i < ni; i++) {
         const gi = ci + i, gj = cj + j, k = gj * nx + gi;
-        B.v(T.x0 + gi * st * T.d, T.h[(gj * st) * T.nx + gi * st], T.z0 + gj * st * T.d, [colAt[k * 3], colAt[k * 3 + 1], colAt[k * 3 + 2]]);
+        B.v(T.x0 + gi * st * T.d, T.h[(gj * st) * T.nx + gi * st], T.z0 + gj * st * T.d, [colAt[k * 3], colAt[k * 3 + 1], colAt[k * 3 + 2]], MAT.GRASS);
       }
       for (let j = 0; j < nj - 1; j++) for (let i = 0; i < ni - 1; i++) { const a = base + j * ni + i; B.i3(a, a + 1, a + ni + 1); B.i3(a, a + ni + 1, a + ni); }
     }
   }
   const AP = polys(W, 'A'), AK = A['A.k'], gc = W.gc.map(hex), waterK = W.gk.indexOf('water');
+  const GMAT = { grass: MAT.GRASS, garden: MAT.GRASS, wood: MAT.GRASS, pitch: MAT.GRASS, island: MAT.GRASS, flowerbed: MAT.GRASS, construction: MAT.GRASS,
+    parking: MAT.ASPHALT, sw_asphalt: MAT.ASPHALT, court: MAT.ASPHALT, sw_brick: MAT.PAVERS, sw_concrete: MAT.CONCRETE, plaza: MAT.CONCRETE, path: MAT.CONCRETE };
   const water = [];
   for (let i = 0; i < AP.length; i++) {
     const k = AK[i], r0 = AP[i][0], L = k < W.afterRoads ? GL[1] : GL[3];
     const B = L.at(r0[0], r0[1]);
     if (k === waterK) { water.push(AP[i]); drape(B, AP[i], () => W.water, gc[k], MAT.WATER, 0, 1e6); }
-    else drape(B, AP[i], H, shade(gc[k], 0.95 + hash(i, 7) * 0.1));
+    else drape(B, AP[i], H, shade(gc[k], 0.95 + hash(i, 7) * 0.1), GMAT[W.gk[k]] || 0);
   }
   const RL = lines(W, 'R'), RW = A['R.w'], RC = A['R.col'];
-  for (let i = 0; i < RL.length; i++) ribbon(GL[2].at(RL[i][0], RL[i][1]), RL[i], RW[i] / 10, H, pal[RC[i]]);
+  const roadMat = c => { const k = (c[0] << 16) | (c[1] << 8) | c[2];
+    return k === 0x55575a || k === 0x7b7975 || k === 0x8a8783 ? MAT.ASPHALT : k === 0x9c5c49 ? MAT.PAVERS : MAT.CONCRETE; };
+  for (let i = 0; i < RL.length; i++) ribbon(GL[2].at(RL[i][0], RL[i][1]), RL[i], RW[i] / 10, H, pal[RC[i]], roadMat(pal[RC[i]]));
   const ML = lines(W, 'M'), MK = A['M.k'];
   const MW = [0.15, 0.3, 0.45, 0.15, 0.12], MC = [hex('#e9e7e0'), hex('#eeece6'), hex('#eeece6'), hex('#e9e7e0'), hex('#dcdad3')];
   for (let i = 0; i < ML.length; i++) ribbon(GL[4].at(ML[i][0], ML[i][1]), ML[i], MW[MK[i]], H, MC[MK[i]], 0, 20);
@@ -504,7 +508,7 @@ export function buildWorld(W, R, opts = {}) {
 function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
   const outer = rings[0];
   const rcol = shade(rc, 0.95 + hash(i, 3) * 0.1);
-  const flat = () => drape(S, rings, () => y1, rcol, 0, 0, 1e6);
+  const flat = () => drape(S, rings, () => y1, rcol, MAT.ROOF, 0, 1e6);
   if (!shape) return flat();
   const o = obb(outer);
   const area = Math.abs(ringArea(outer));
@@ -516,17 +520,17 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
   const { hl, hw } = o, top = y1 + rise;
   if (rect && shape === 4) {               // dome
     flat();
-    S.blob(o.cx, y1, o.cz, hw, rise, hw, rcol, 0, 10, 6, true);
+    S.blob(o.cx, y1, o.cz, hw, rise, hw, rcol, MAT.ROOF, 10, 6, true);
     return;
   }
   if (rect && shape === 3) {               // pyramid
     const c = P(0, 0, top), p = [P(-hl, -hw, y1), P(hl, -hw, y1), P(hl, hw, y1), P(-hl, hw, y1)];
-    for (let k = 0; k < 4; k++) S.tri(p[k], p[(k + 1) % 4], c, rcol);
+    for (let k = 0; k < 4; k++) S.tri(p[k], p[(k + 1) % 4], c, rcol, MAT.ROOF);
     return;
   }
   if (rect && shape === 1) {               // gable along the long axis
     const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1), r0 = P(-hl, 0, top), r1 = P(hl, 0, top);
-    S.quad(a, b, r1, r0, rcol); S.quad(c, d, r0, r1, rcol);
+    S.quad(a, b, r1, r0, rcol, MAT.ROOF); S.quad(c, d, r0, r1, rcol, MAT.ROOF);
     const gw = shade(wc, 0.96);
     S.tri(a, r0, d, gw); S.tri(b, c, r1, gw);
     return;
@@ -536,12 +540,12 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
     const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1);
     if (shape === 5 && hw > 6) {           // mansard: steep sides, flat top
       const m = Math.min(2.5, hw * 0.3), q = [P(-hl + m, -hw + m, top), P(hl - m, -hw + m, top), P(hl - m, hw - m, top), P(-hl + m, hw - m, top)];
-      S.quad(a, b, q[1], q[0], rcol); S.quad(b, c, q[2], q[1], rcol); S.quad(c, d, q[3], q[2], rcol); S.quad(d, a, q[0], q[3], rcol);
-      S.quad(q[0], q[1], q[2], q[3], shade(rcol, 1.05));
+      S.quad(a, b, q[1], q[0], rcol, MAT.ROOF); S.quad(b, c, q[2], q[1], rcol, MAT.ROOF); S.quad(c, d, q[3], q[2], rcol, MAT.ROOF); S.quad(d, a, q[0], q[3], rcol, MAT.ROOF);
+      S.quad(q[0], q[1], q[2], q[3], shade(rcol, 1.05), MAT.ROOF);
       return;
     }
     const r0 = P(-e, 0, top), r1 = P(e, 0, top);
-    S.quad(a, b, r1, r0, rcol); S.quad(c, d, r0, r1, rcol); S.tri(d, a, r0, rcol); S.tri(b, c, r1, rcol);
+    S.quad(a, b, r1, r0, rcol, MAT.ROOF); S.quad(c, d, r0, r1, rcol, MAT.ROOF); S.tri(d, a, r0, rcol, MAT.ROOF); S.tri(b, c, r1, rcol, MAT.ROOF);
     return;
   }
   // irregular footprint: height = distance to the outline × slope, capped at the measured rise — a true hip roof
@@ -557,7 +561,7 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
     }
     return y1 + Math.min(Math.sqrt(d) * slope, rise);
   };
-  drape(S, rings, hAt, rcol, 0, 0, Math.max(1.6, Math.min(4, Math.sqrt(area) / 12)));
+  drape(S, rings, hAt, rcol, MAT.ROOF, 0, Math.max(1.6, Math.min(4, Math.sqrt(area) / 12)));
 }
 
 // ---------------------------------------------------------------- landmarks
@@ -617,23 +621,44 @@ function landmark(S, l, H, col) {
     S.box(x, z - 0, g - 0.5, g + 0.5, half + 1.5, 2.6, yaw, hex('#cfc8bb'));
     return;
   }
-  if (kind === 'colonnade') {   // Widener: twelve Corinthian columns over a long flight of steps
-    const [, x, z, yaw, half, wall] = l, g = H(x, z);
+  if (kind === 'colonnade') {   // Widener: twelve columns and the long front steps, both measured from LiDAR
+    const [, x, z, yaw, half, , colD0, colTop, prof] = l;
+    const colD = Math.max(colD0, 0) + 1.0;   // OSM's outline includes the portico: stand the columns just in front of it
     const s = Math.sin(yaw), c = Math.cos(yaw), P = (a, d) => [x + a * c + d * s, z - a * s + d * c];
-    const colH = Math.min(wall * 0.72, 14);
+    const stone = hex('#e3dccd'), tread = hex('#cdc6b8');
+    const pts = []; for (let k = 0; k + 1 < (prof || []).length; k += 2) pts.push([prof[k], prof[k + 1]]);
+    const floor = pts.length ? Math.max(...pts.slice(0, 4).map(p => p[1])) : H(x, z) + 2.4;
+    // portico floor between the facade and the columns
+    const [fx, fz] = P(0, colD - 0.6);
+    S.box(fx, fz, floor - 3, floor, half + 1.2, 1.6, yaw, stone);
+    // steps: follow the measured profile, quantised into 16 cm risers
+    let prevY = floor;
+    for (let k = 1; k < pts.length; k++) {
+      const [d0, y0] = pts[k - 1], [d1, y1] = pts[k];
+      if (y1 > prevY - 0.08) continue;
+      const nSteps = Math.max(1, Math.round((prevY - y1) / 0.16));
+      for (let q = 1; q <= nSteps; q++) {
+        const yy = prevY - (prevY - y1) * q / nSteps, dd = d0 + (d1 - d0) * q / nSteps;
+        const [sx, sz] = P(0, dd); S.box(sx, sz, yy - 1.5, yy, half + 1.2, 0.28, yaw, q % 2 ? tread : shade(tread, 0.97));
+      }
+      prevY = y1;
+    }
+    // columns from the portico floor to the measured entablature
+    const colH = Math.max(4, colTop - floor - 1.8);
     for (let k = 0; k < 12; k++) {
-      const [cx, cz] = P(-half + (k + 0.5) * (2 * half / 12), -0.4);
-      S.cyl(cx, cz, g + 2.4, g + 2.4 + colH, 0.62, 0.55, 12, hex('#e6dfd0'));
+      const [cx, cz] = P(-half + (k + 0.5) * (2 * half / 12), colD);
+      S.box(cx, cz, floor, floor + 0.5, 0.75, 0.75, yaw, stone);                   // plinth
+      S.cyl(cx, cz, floor + 0.5, floor + 0.5 + colH, 0.62, 0.54, 14, hex('#ebe5d7'));
+      S.box(cx, cz, floor + 0.5 + colH, floor + 0.8 + colH, 0.78, 0.78, yaw, stone); // capital
     }
-    const [px, pz] = P(0, -0.3); S.box(px, pz, g - 0.3, g + 2.4, half + 1.2, 1.5, yaw, hex('#cfc8bb'));
-    const [ex, ez] = P(0, -0.4);
-    S.box(ex, ez, g + 2.4 + colH, g + 2.4 + colH + 1.6, half + 0.4, 1.3, yaw, hex('#e6dfd0'));
-    for (let k = 0; k < 8; k++) {           // the famous steps
-      const [sx, sz] = P(0, 1.2 + (7 - k) * 0.45);
-      S.box(sx, sz, g - 0.3, g + 0.3 * (k + 1), half + 1.2, 0.45, yaw, hex('#cfc8bb'));
+    const [ex, ez] = P(0, colD);
+    S.box(ex, ez, floor + 0.8 + colH, floor + 2.4 + colH, half + 0.6, 1.1, yaw, stone);   // entablature
+    if (pts.length > 1) {
+      const d0 = pts[0][0], d1 = pts[pts.length - 1][0];
+      const q = [P(-half - 1.2, colD - 1.5), P(half + 1.2, colD - 1.5), P(half + 1.2, d1), P(-half - 1.2, d1)];
+      // walkable ramp along the measured heights
+      col.stairs.push({ r: new Float32Array(q.flat()), top: floor, profile: { x, z, s, c, pts } });
     }
-    const q = [P(-half - 1.2, -1.8), P(half + 1.2, -1.8), P(half + 1.2, 5), P(-half - 1.2, 5)];
-    col.stairs.push({ r: new Float32Array(q.flat()), top: g + 2.4, ramp: { x, z, s, c, d0: 1.0, d1: 4.9, y0: g + 2.4, y1: g } });
     return;
   }
   if (kind === 'spire') {       // Memorial Hall tower crown
