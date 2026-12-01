@@ -163,6 +163,7 @@ uniform highp sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform vec3 uSha
 out vec4 o;
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+vec3 aces(vec3 x){ x *= 1.08; return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(h21(i), h21(i+vec2(1,0)), f.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), f.x), f.y); }
 float shadowAt(vec3 n){
@@ -210,6 +211,8 @@ void main(){
   if (m == 1 && vWin.x > 0.5) {
     int st = int(vWin.x+0.5);
     float fh = vWin.y/10.0, nf = vWin.z, nc = vWin.w;
+    int sh = st >= 8 ? st : 0;            // 8: sash + green shutters, 9: sash + black shutters
+    if (sh > 0) st = 1;
     float sp = st==2 ? 1.6 : (st==3 ? 2.6 : (st==4 ? 3.2 : (st==5 ? 4.2 : (st>=6 ? 3.0 : 3.1))));
     float u = vUV.x, v = vUV.y;
     float col = floor(u/sp), fx = fract(u/sp);
@@ -234,7 +237,7 @@ void main(){
       float dx = abs(fx-0.5), inX = step(dx, ww), inY = step(y0, fy)*step(fy, y1);
       float frame = st==2 ? 0.0 : 0.035;
       float fX = step(dx, ww+frame), fY = step(y0-frame*1.6, fy)*step(fy, y1+frame*1.6);
-      if (st >= 6) {   // round-headed (6) or pointed Gothic (7) window heads, in metres
+      if (st >= 5) {   // round-headed (5 church, 6) or pointed Gothic (7) window heads, in metres
         float wm = ww * sp, fm = frame * sp, xm = dx * sp, ym = (fy - y1) * fh + wm * (st == 7 ? 1.4 : 1.0);
         float r = wm, inA, fA;
         if (st == 6) { inA = step(length(vec2(xm, max(ym, 0.0))), r); fA = step(length(vec2(xm, max(ym, 0.0))), r + fm); }
@@ -245,11 +248,16 @@ void main(){
       }
       vec3 trim = (st==1||st==3) ? vec3(0.93,0.92,0.88) : c*0.55;
       if (fX*fY > 0.5 && inX*inY < 0.5) c = trim;
+      // louvred shutters either side of the window
+      if (sh > 0 && fY > 0.5 && dx > ww + frame + 0.008 && dx < ww + frame + 0.008 + ww * 0.62) {
+        c = sh == 8 ? vec3(0.17, 0.27, 0.19) : vec3(0.11, 0.115, 0.12);
+        c *= 0.85 + 0.15 * step(0.5, fract(fy * fh / 0.06));
+      }
       // limestone sill and flat lintel around Georgian windows on brick
       if (st==1 && brick && dx < ww + 0.06 && ((fy > y1 + frame*1.6 && fy < y1 + frame*1.6 + 0.05) || (fy < y0 - frame*1.6 && fy > y0 - frame*1.6 - 0.035))) c = vec3(0.84, 0.81, 0.74);
       if (inX*inY > 0.5) {
         float mull = (st==1||st==3) ? step(abs(fx-0.5),0.012)+step(abs(fy-(y0+y1)*0.5),0.018) : step(abs(fx-0.5)*sp, 0.03);
-        vec3 glass = mix(vec3(0.16,0.19,0.23), uSky*0.55, 0.35+0.4*n.y);
+        vec3 glass = mix(vec3(0.10,0.12,0.15), uSky*0.45, 0.18+0.3*n.y);
         float rnd = h21(vec2(col, fl) + floor(vPos.xz/53.0));
         glass += vec3(0.05)*rnd;
         c = mix(glass, trim, min(mull,1.0));
@@ -285,10 +293,13 @@ void main(){
   if (m == 14) {   // concrete slabs
     c *= 0.95 + 0.07 * h21(floor(vPos.xz / 1.5)) + 0.05 * (vn(vPos.xz * 4.0) - 0.5) * near;
   }
-  if (m == 4) { // water
-    float w = sin(vPos.x*0.35+uTime*1.3)*sin(vPos.z*0.41-uTime*1.1);
-    c = mix(c, uSky, 0.32 + 0.08*w);
-    spec = 0.6;
+  if (m == 4) { // water: wind ripples bend the normal; fresnel mixes in the sky; the sun glints
+    vec2 q = vPos.xz;
+    float a = vn(q * 0.35 + vec2(uTime * 0.4, uTime * 0.25)) - 0.5, b = vn(q * 0.9 - vec2(uTime * 0.6, -uTime * 0.3)) - 0.5;
+    n = normalize(vec3(a * 0.22 + b * 0.1, 1.0, (vn(q * 0.35 + 7.0 + uTime * 0.3) - 0.5) * 0.22 + b * 0.08));
+    float fres = pow(1.0 - max(dot(n, normalize(-vRel)), 0.0), 3.0);
+    c = mix(c, uSky * 1.05, 0.25 + 0.55 * fres);
+    spec = 1.4;
   }
   if (m == 5) { c = mix(c, uSky*0.8, 0.35); spec = 0.5; }
   if (m == 3) glow = vec3(1.0,0.85,0.55)*(0.25+uNight*2.2);
@@ -301,11 +312,11 @@ void main(){
   vec3 lit = c*(uSunCol*dif + amb) + glow;
   if (spec > 0.0) {
     vec3 v = normalize(-vRel), h = normalize(uSun + v);
-    lit += uSunCol*spec*pow(max(dot(n,h),0.0), 40.0);
+    lit += uSunCol*spec*pow(max(dot(n,h),0.0), m == 4 ? 220.0 : 40.0);
   }
   float d = length(vRel);
   float f = 1.0 - exp(-pow(d*uFogD, 1.6));
-  o = vec4(mix(lit, uFog, clamp(f,0.0,1.0)), 1.0);
+  o = vec4(aces(mix(lit, uFog, clamp(f,0.0,1.0))), 1.0);
 }`;
 
 // shadow-map depth pass: same vertex shaders, a fragment shader that only honours cut-outs
@@ -325,8 +336,13 @@ const SKY_VS = `#version 300 es
 layout(location=0) in vec2 aPos; uniform mat4 uInvVP; out vec3 vDir;
 void main(){ vec4 p = uInvVP*vec4(aPos, 1.0, 1.0); vDir = p.xyz/p.w; gl_Position = vec4(aPos, 0.999, 1.0); }`;
 const SKY_FS = `#version 300 es
-precision highp float; in vec3 vDir; uniform vec3 uSun; uniform vec3 uZen; uniform vec3 uHor; uniform vec3 uSunCol; uniform float uNight; uniform float uCloud; out vec4 o;
+precision highp float; in vec3 vDir; uniform vec3 uSun; uniform vec3 uZen; uniform vec3 uHor; uniform vec3 uSunCol; uniform float uNight; uniform float uCloud; uniform float uTime; out vec4 o;
 float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
+float hn(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
+float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+  return mix(mix(hn(i), hn(i+vec2(1,0)), f.x), mix(hn(i+vec2(0,1)), hn(i+vec2(1,1)), f.x), f.y); }
+float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+vec3 aces(vec3 x){ x *= 1.08; return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }
 void main(){
   vec3 d = normalize(vDir);
   float t = clamp(d.y*1.6, 0.0, 1.0);
@@ -334,8 +350,19 @@ void main(){
   float s = max(dot(d, uSun), 0.0);
   c += uSunCol*(pow(s, 900.0)*6.0 + pow(s, 12.0)*0.18)*(1.0-uCloud*0.8);
   if (uNight > 0.3 && d.y > 0.0) { vec2 g = floor(d.xz/(d.y+0.3)*260.0); float st = step(0.9965, h(g)); c += vec3(st)*(uNight-0.3)*(1.0-uCloud); }
+  // clouds: a drifting fbm layer projected on a dome; cover follows the live cloud reading
+  if (d.y > 0.0) {
+    vec2 uv = d.xz / (d.y + 0.12) * 1.6 + vec2(uTime * 0.012, uTime * 0.005);
+    float cover = mix(0.62, 0.30, uCloud);
+    float n = fbm(uv), n2 = fbm(uv + uSun.xz * 0.08);
+    float a = smoothstep(cover, cover + 0.22, n) * smoothstep(0.0, 0.18, d.y);
+    float lightK = clamp(0.55 + (n - n2) * 2.5, 0.25, 1.2);
+    vec3 dayC = mix(vec3(0.78, 0.8, 0.85), vec3(1.0), lightK * 0.6) * (0.75 + 0.45 * max(uSun.y, 0.0));
+    vec3 cc = mix(dayC + uSunCol * pow(s, 6.0) * 0.6, uHor * 0.6, uNight);
+    c = mix(c, cc, a * (1.0 - uNight * 0.6));
+  }
   if (d.y < 0.0) c = uHor;
-  o = vec4(c, 1.0);
+  o = vec4(aces(c), 1.0);
 }`;
 
 function compile(gl, vs, fs) {
@@ -465,7 +492,7 @@ export function createRenderer(canvas) {
       gl.disable(gl.DEPTH_TEST); gl.useProgram(sky.p); gl.bindVertexArray(skyVao);
       gl.uniformMatrix4fv(sky.u.uInvVP, false, M4.inv(VP));
       gl.uniform3fv(sky.u.uSun, env.sun); gl.uniform3fv(sky.u.uZen, env.zenith); gl.uniform3fv(sky.u.uHor, env.horizon);
-      gl.uniform3fv(sky.u.uSunCol, env.sunCol); gl.uniform1f(sky.u.uNight, env.night); gl.uniform1f(sky.u.uCloud, env.cloud);
+      gl.uniform3fv(sky.u.uSunCol, env.sunCol); gl.uniform1f(sky.u.uNight, env.night); gl.uniform1f(sky.u.uCloud, env.cloud); gl.uniform1f(sky.u.uTime, env.time);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       // world
       let cur = null;

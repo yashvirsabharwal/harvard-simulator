@@ -28,6 +28,13 @@ A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener
 | Bridge decks (Weeks, Anderson, Western Ave, N. Harvard) | 5 | OSM line, with the deck height from LiDAR class 17 |
 | Paths, roads, grass, pitches, water, place names | | OpenStreetMap |
 
+**Hand-written building specs** (`tools/specs.py`, checked against photos from Wikimedia Commons) for 67 named Harvard buildings. Each covers:
+- wall material and colour, and trim;
+- window type: Georgian sash, sash with green or black shutters, round-arched, Gothic pointed, church or modern;
+- storeys, granite bases, cornices, string courses, stone quoins, dormers, roof balustrades and painted pediments.
+
+Every other masonry building gets a base course and cornice by type. This is the approach Stanford's site uses for its 417 buildings.
+
 Hand-modelled on top of the data: Widener's colonnade and steps, Memorial Church's portico and steeple stages, the John Harvard statue (with the polished foot), and the house cupola colours (Lowell blue, Dunster red, Eliot white).
 
 Features:
@@ -38,6 +45,7 @@ Features:
 - **Landmark discovery:** 18 landmarks to find, with progress saved.
 - **Photo mode** (P) hides the interface.
 - **The statue:** walk up to John Harvard and press E.
+- **Look:** real-time sun shadows, filmic tone mapping, drifting clouds that follow live cloud cover, a rippling and sun-glinting Charles, and species-shaped trees. Brick, slate, pavers and grass are drawn procedurally in the shader.
 
 Live touches:
 - The sun is positioned for the **real time in Boston**.

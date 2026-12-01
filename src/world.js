@@ -4,7 +4,7 @@ import Delaunator from 'delaunator';
 import { Builder, MAT } from './gl.js';
 import { polys, lines, hex, terrain } from './data.js';
 
-const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2, 3.0, 3.0]; // window spacing per style — must match the shader
+const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2, 3.0, 3.0, 3.1, 3.1]; // window spacing per style — must match the shader
 
 const shade = (c, k) => [Math.min(255, c[0] * k) | 0, Math.min(255, c[1] * k) | 0, Math.min(255, c[2] * k) | 0];
 const hash = (a, b = 0) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -263,7 +263,7 @@ export function buildWorld(W, R, opts = {}) {
   const BP = polys(W, 'B');
   const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
   const bFl = A['B.fl'], bRidge = A['B.ridge'];
-  const bFx = A['B.fx'], bTrim = A['B.trim'], bPlc = A['B.plc'], bPlh = A['B.plh'], bCor = A['B.cor'], bDorm = A['B.dorm'];
+  const bFx = A['B.fx'], bTrim = A['B.trim'], bPlc = A['B.plc'], bPlh = A['B.plh'], bCor = A['B.cor'], bDorm = A['B.dorm'], bGab = A['B.gab'];
   // measured roofs: per-vertex edge heights + interior LiDAR points (whole-cell steps), decoded in order
   const bTin = A['B.tin'], tEy = A['RT.ey'], tN = A['RT.n'], tP = A['RT.p'], [LGX, LGZ] = W.lg || [0, 0];
   let cE = 0, cN = 0, cP = 0;
@@ -319,7 +319,7 @@ export function buildWorld(W, R, opts = {}) {
     // roof
     const fx = bFx ? bFx[i] : 0, trim = bTrim ? pal[bTrim[i]] : wc;
     if (fx) facade(S, rings, fx, g, y0, y1, minh, fh, nF, trim, bPlc ? pal[bPlc[i]] : trim, bPlh ? bPlh[i] / 10 : 0, bCor ? bCor[i] / 100 : 0);
-    const deco = { dorm: bDorm ? bDorm[i] : 0, trim };
+    const deco = { dorm: bDorm ? bDorm[i] : 0, trim, gable: bGab && bGab[i] ? pal[bGab[i]] : null };
     if (tin) tinRoof(S, rings, tin, shade(rc, 0.95 + hash(i, 3) * 0.1));
     else roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0, deco);
   }
@@ -479,7 +479,9 @@ export function buildWorld(W, R, opts = {}) {
           const q = nk * 7; kf[q] = x; kf[q + 1] = y + h * 0.15; kf[q + 2] = z; kf[q + 3] = yaw; kf[q + 4] = Math.min(r, h * 0.33) * 1.1; kf[q + 5] = h * 0.85;
           ku.set([c[0], c[1], c[2], m], nk * 28 + 24); nk++;
         } else {
-          const cr = m === MAT.BARE ? r * 0.92 : r, ch = Math.max(h - trunkH * 0.75, 2) / 2;
+          // species shape: vase-shaped elms, broad oaks and planes, compact flowering trees, narrow birches
+        const shp = { 7: [0.92, 1.28], 3: [1.1, 0.88], 9: [1.08, 0.95], 8: [0.85, 0.8], 10: [0.75, 1.15], 2: [1.0, 1.0] }[g] || [1, 1];
+        const cr = (m === MAT.BARE ? r * 0.92 : r) * shp[0], ch = Math.max(h - trunkH * 0.75, 2) / 2 * shp[1];
           const q = nc * 7; cf[q] = x; cf[q + 1] = y + h - ch; cf[q + 2] = z; cf[q + 3] = yaw; cf[q + 4] = cr; cf[q + 5] = ch;
           cu.set([c[0], c[1], c[2], m], nc * 28 + 24); nc++;
         }
@@ -690,7 +692,7 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0, deco = null) {
   if (rect && shape === 1) {               // gable along the long axis
     const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1), r0 = P(-hl, 0, top), r1 = P(hl, 0, top);
     S.quad(a, b, r1, r0, rcol, MAT.ROOF); S.quad(c, d, r0, r1, rcol, MAT.ROOF);
-    const gw = shade(wc, 0.96);
+    const gw = deco && deco.gable ? deco.gable : shade(wc, 0.96);   // e.g. Holden Chapel's blue pediment
     S.tri(a, r0, d, gw); S.tri(b, c, r1, gw);
     return;
   }

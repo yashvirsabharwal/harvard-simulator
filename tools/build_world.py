@@ -808,7 +808,7 @@ for b in buildings:
          (16 if quoins is True else 0) | (32 if balus else 0) | (64 if quoins == 'boards' else 0)
     B_OUT.append(dict(rings=rings, wall=wall, minh=min_h, shape=shape, rise=rise, wc=col(wall_c), rc=roof_c, win=win,
                       fx=fx, trim=col(trim_c or wall_c), plc=col(plinth[0]) if plinth else 0, plh=plinth[1] if plinth else 0,
-                      cor=cornice, dorm=dormers,
+                      cor=cornice, dorm=dormers, gab=col(sp['gable']) if sp.get('gable') else 0,
                       fh=fh, name=name_idx(name), top=top_h, fl=fl, ridge=ridge, gref=(st['gref'] - DATUM) if st else None,
                       cand=src == 'lidar' and not b['part'] and not zones and abs(area(rings[0])) >= 40 and name != 'Memorial Hall Tower'))
     for zr, zh in zones:
@@ -1598,6 +1598,7 @@ put('B.plc', np.array([b['plc'] for b in B_OUT], np.uint8))
 put('B.plh', np.array([min(255, dmv(b['plh'])) for b in B_OUT], np.uint8))
 put('B.cor', np.array([min(255, int(round(b['cor'] * 100))) for b in B_OUT], np.uint8))   # cm
 put('B.dorm', np.array([min(255, b['dorm']) for b in B_OUT], np.uint8))
+put('B.gab', np.array([b.get('gab', 0) for b in B_OUT], np.uint8))
 sh_, xn_, xp_ = [], [], []
 for b in B_OUT:
     if not b.get('tin'):
