@@ -93,8 +93,10 @@ SPECS = {
     # ---- The river Houses (1930s neo-Georgian, white wood trim, slate roofs with dormers)
     'Lowell House': dict(wall=BRICK, trim=WHITE, win='sash', floors=4, plinth=(LIMESTONE, 0.9), cornice=0.5, quoins=True, dormers=8,
                          note='1930; neo-Georgian with the blue-domed bell tower'),
-    'Eliot House': dict(wall=BRICK, trim=WHITE, win='sash', floors=5, plinth=(LIMESTONE, 0.9), cornice=0.5, dormers=8),
-    'Dunster House': dict(wall='#9a4a36', trim=WHITE, win='sash', floors=5, plinth=(LIMESTONE, 0.9), cornice=0.5, dormers=6),
+    'Eliot House': dict(wall=BRICK, trim=WHITE, win='sash', floors=5, plinth=(LIMESTONE, 0.9), cornice=0.5, dormers=8,
+                        note='1931; brick tower with white belfry under a copper-green cupola (photo-checked)'),
+    'Dunster House': dict(wall='#9a4a36', trim=WHITE, win='sash', floors=5, plinth=(LIMESTONE, 0.9), cornice=0.5, dormers=6,
+                          note='1930; white pediment, brick tower with white belfry and red dome (photo-checked)'),
     'Leverett House': dict(wall=BRICK, trim=WHITE, win='sash', floors=4, plinth=(LIMESTONE, 0.8), cornice=0.45, dormers=6),
     'McKinlock Hall': dict(wall=BRICK, trim=WHITE, win='sash', floors=4, plinth=(LIMESTONE, 0.8), cornice=0.45, dormers=6),
     'Gore Hall': dict(wall=BRICK, trim=WHITE, win='sash', floors=4, plinth=(LIMESTONE, 0.8), cornice=0.45, dormers=6, quoins=True),
@@ -113,7 +115,8 @@ SPECS = {
     'Harvard Lampoon Building': dict(wall='#c9b79a', trim=BRICK, win='arched', plinth=(BRICK, 1.0), cornice=0.4,
                                      note='1909; the Lampoon castle'),
     # ---- Radcliffe Yard
-    'Fay House': dict(wall='#e4d6a8', trim=WHITE, win='sash', floors=3, plinth=(GRANITE, 0.6), cornice=0.35),
+    'Fay House': dict(wall=BRICK, trim=WHITE, win='sash', floors=3, plinth=(GRANITE, 0.6), cornice=0.4,
+                      note='Radcliffe Yard; red brick with a white entrance portico (photo-checked)'),
     'Agassiz House': dict(wall=BRICK, trim=WHITE, win='sash', floors=3, plinth=(GRANITE, 0.7), cornice=0.45),
     'Byerly Hall': dict(wall=BRICK, trim=LIMESTONE, win='sash', floors=4, plinth=(LIMESTONE, 0.8), cornice=0.45),
 }

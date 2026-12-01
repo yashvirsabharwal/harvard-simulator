@@ -727,7 +727,7 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0, deco = null) {
 
 // ---------------------------------------------------------------- landmarks
 const WHITE = hex('#eeebe3'), BRICKC = hex('#8e4636'), SLATE = hex('#4b4e56'), GOLD = hex('#d4a640'), BRONZE = hex('#4a3b2a');
-const DOME = { blue: hex('#3f6fa8'), red: hex('#9a3b2c'), gold: hex('#d4a640'), white: hex('#e8e4da') };
+const DOME = { blue: hex('#3f6fa8'), red: hex('#9a3b2c'), gold: hex('#d4a640'), white: hex('#e8e4da'), green: hex('#5f9c88') };   // Eliot's copper-green cupola
 
 function landmark(S, l, H, col) {
   const kind = l[0];

@@ -1304,7 +1304,7 @@ for e in osm:
             lm.append(['flag', x, z, num(t.get('height')) or (ph if 5 < ph < 30 else 12)])
 # Towers, steeples and cupolas: none of these are modelled in OSM, but the LiDAR building class shows them as small
 # patches standing well above their own roof. Every one found becomes a tower landmark at its measured spot and height.
-STYLE = {'Lowell House': 'blue', 'Dunster House': 'red', 'Eliot House': 'white', 'Adams House': 'gold',
+STYLE = {'Lowell House': 'blue', 'Dunster House': 'red', 'Eliot House': 'green', 'Adams House': 'gold',
          'Kirkland House': 'white', 'Winthrop House': 'white', 'Leverett House': 'white', 'Quincy House': 'white',
          'Harvard Hall': 'white', 'Memorial Church': 'steeple', 'Memorial Hall Tower': 'skip', 'Memorial Hall': 'skip',
          'Annenberg Hall': 'skip'}
