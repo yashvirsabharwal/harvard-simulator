@@ -1599,6 +1599,7 @@ put('B.plh', np.array([min(255, dmv(b['plh'])) for b in B_OUT], np.uint8))
 put('B.cor', np.array([min(255, int(round(b['cor'] * 100))) for b in B_OUT], np.uint8))   # cm
 put('B.dorm', np.array([min(255, b['dorm']) for b in B_OUT], np.uint8))
 put('B.gab', np.array([b.get('gab', 0) for b in B_OUT], np.uint8))
+put('B.top', np.array([min(65535, max(0, dmv(b['top']))) for b in B_OUT], np.uint16))   # tallest LiDAR point above ground
 sh_, xn_, xp_ = [], [], []
 for b in B_OUT:
     if not b.get('tin'):

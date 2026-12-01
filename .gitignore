@@ -8,3 +8,4 @@ media/frames/
 media/
 empty.mjs
 __pycache__/
+dist-*/

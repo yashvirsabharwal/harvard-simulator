@@ -3,6 +3,7 @@ import earcut from 'earcut';
 import Delaunator from 'delaunator';
 import { Builder, MAT } from './gl.js';
 import { polys, lines, hex, terrain } from './data.js';
+import { LANDMARKS } from './landmarks/index.js';
 
 const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2, 3.0, 3.0, 3.1, 3.1]; // window spacing per style — must match the shader
 
@@ -263,6 +264,8 @@ export function buildWorld(W, R, opts = {}) {
   const BP = polys(W, 'B');
   const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
   const bFl = A['B.fl'], bRidge = A['B.ridge'];
+  const bName = A['B.name'], bTop = A['B.top'];
+  const lmClaims = [];   // footprints whose hand-made module replaces the generic landmark add-ons
   const bFx = A['B.fx'], bTrim = A['B.trim'], bPlc = A['B.plc'], bPlh = A['B.plh'], bCor = A['B.cor'], bDorm = A['B.dorm'], bGab = A['B.gab'];
   // measured roofs: per-vertex edge heights + interior LiDAR points (whole-cell steps), decoded in order
   const bTin = A['B.tin'], tEy = A['RT.ey'], tN = A['RT.n'], tP = A['RT.p'], [LGX, LGZ] = W.lg || [0, 0];
@@ -297,6 +300,20 @@ export function buildWorld(W, R, opts = {}) {
     const fh = fl && style !== 5 ? Math.min(25, Math.max(2.4, (wall - minh) / fl)) : bFh[i] / 10;
     const nF = style === 5 ? 1 : fl || Math.max(0, Math.floor((wall - 0.4) / fh));
     bInfo.push({ g, top: y1, rings });
+    // hand-modelled building? (src/landmarks/*) — it replaces the generic walls/roof/facade
+    const lmName = bName[i] >= 0 ? W.names[bName[i]] : null, mod = lmName ? LANDMARKS[lmName] : null;
+    if (mod) {
+      const ctx = landmarkCtx(S, { name: lmName, rings, g, y0, wall, top: bTop ? bTop[i] / 10 : wall + Math.max(rise, 0), rise: Math.max(rise, 0),
+        shape, wc, rc, trim: bTrim ? pal[bTrim[i]] : wc, style, fh, nF, H, W });
+      let ok = true;
+      try { mod.build(ctx); } catch (e) { ok = false; console.warn('landmark', lmName, e); }
+      if (ok) {
+        for (const r of rings) { const m = r.length / 2; for (let k = 0; k < m; k++) col.segs.push(r[k * 2], r[k * 2 + 1], r[((k + 1) % m) * 2], r[((k + 1) % m) * 2 + 1], 0.05); }
+        if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: ctx.collisionTop ?? y1 });
+        if (mod.claims !== false) lmClaims.push(rings);
+        continue;
+      }
+    }
     // walls (up to the measured roof edge when there is one, so gable ends come out as real gables)
     let vk = 0;
     for (const r of rings) {
@@ -419,7 +436,11 @@ export function buildWorld(W, R, opts = {}) {
   }
 
   // landmarks
-  for (const l of W.lm) landmark(ST.at(l[1], l[2]), l, H, col);
+  const claimed = (x, z) => lmClaims.some(rings => pipPoly(x, z, rings) || [[6, 0], [-6, 0], [0, 6], [0, -6]].some(([dx, dz]) => pipPoly(x + dx, z + dz, rings)));
+  for (const l of W.lm) {
+    if (l[0] !== 'statue' && l[0] !== 'flag' && claimed(l[1], l[2])) continue;
+    landmark(ST.at(l[1], l[2]), l, H, col);
+  }
   stats.static = ST.n;
 
   // ---------------- instanced: trees and street lights
@@ -530,6 +551,73 @@ export function buildWorld(W, R, opts = {}) {
   return {
     T, H, far: R.upload(far), ground: GL.map(t => t.upload(R)), static: ST.upload(R), inst, col, stats, bInfo, lampPos,
   };
+}
+
+// ---------------------------------------------------------------- hand-modelled building context (see src/landmarks/README.md)
+function landmarkCtx(S, d) {
+  const o = obb(d.rings[0]);
+  const P = (u, v, y = 0) => [o.cx + o.ux * u - o.uz * v, y, o.cz + o.uz * u + o.ux * v];
+  const ctx = {
+    ...d, S, MAT, hex, shade, obb: o, P, SP,
+    // a wall quad from (ax,az) to (bx,bz), yb..yt, with procedural windows (style 0 none, 1 sash, 2 modern, 3 house,
+    // 4 shop, 5 tall church, 6 round-arched, 7 gothic, 8/9 sash with green/black shutters). Window rows are measured
+    // from `base` (default ground) every `fh` metres, `floors` rows; columns are spaced SP[style] metres and centred.
+    wall(ax, az, bx, bz, yb, yt, col, win = {}) {
+      const L = Math.hypot(bx - ax, bz - az); if (L < 0.01) return;
+      const st = win.style ?? 0, sp = SP[st] || 3, cols = st && L > sp * 0.8 ? Math.floor(L / sp) : 0, off = (L - cols * sp) / 2;
+      const base = win.base ?? d.g, fh = win.fh ?? d.fh, floors = win.floors ?? Math.max(0, Math.floor((yt - base - 0.4) / fh));
+      const w = [st, Math.round(Math.min(25.5, fh) * 10), floors, win.cols ?? cols];
+      const a0 = S.v(ax, yb, az, col, MAT.WALL, -off, yb - base, w), a1 = S.v(bx, yb, bz, col, MAT.WALL, L - off, yb - base, w);
+      const a2 = S.v(bx, yt, bz, col, MAT.WALL, L - off, yt - base, w), a3 = S.v(ax, yt, az, col, MAT.WALL, -off, yt - base, w);
+      S.i3(a0, a1, a2); S.i3(a0, a2, a3);
+    },
+    // walls all round a ring (flat Float32Array [x,z,...]) between yb and yt
+    walls(ring, yb, yt, col, win = {}) { const m = ring.length / 2; for (let k = 0; k < m; k++) ctx.wall(ring[k * 2], ring[k * 2 + 1], ring[((k + 1) % m) * 2], ring[((k + 1) % m) * 2 + 1], yb, yt, col, win); },
+    // a walled block on the building's own axes: centre (u, v), half sizes (hu, hv), from yb to yt
+    block(u, v, hu, hv, yb, yt, col, win = {}) {
+      const c = [P(u - hu, v - hv), P(u + hu, v - hv), P(u + hu, v + hv), P(u - hu, v + hv)];
+      for (let k = 0; k < 4; k++) { const a = c[k], b = c[(k + 1) % 4]; ctx.wall(a[0], a[2], b[0], b[2], yb, yt, col, win); }
+      S.quad([c[0][0], yt, c[0][2]], [c[1][0], yt, c[1][2]], [c[2][0], yt, c[2][2]], [c[3][0], yt, c[3][2]], col);
+      return c;
+    },
+    // roofs on the building axes: gable (ridge along u), hip, pyramid; 'across' swaps the ridge direction
+    gable(u, v, hu, hv, ye, rise, col, wallCol = d.wc, across = false) {
+      const Q = across ? (a, b, y) => P(u + b, v + a, y) : (a, b, y) => P(u + a, v + b, y);
+      const [A, B2] = across ? [hv, hu] : [hu, hv];
+      const a = Q(-A, -B2, ye), b = Q(A, -B2, ye), c = Q(A, B2, ye), e = Q(-A, B2, ye), r0 = Q(-A, 0, ye + rise), r1 = Q(A, 0, ye + rise);
+      S.quad(a, b, r1, r0, col, MAT.ROOF); S.quad(c, e, r0, r1, col, MAT.ROOF); S.tri(a, r0, e, wallCol); S.tri(b, c, r1, wallCol);
+    },
+    hip(u, v, hu, hv, ye, rise, col) {
+      const long = hu >= hv, A = long ? hu : hv, B2 = long ? hv : hu, ins = Math.min(B2, A), e = A - ins;
+      const Q = long ? (a, b, y) => P(u + a, v + b, y) : (a, b, y) => P(u + b, v + a, y);
+      const a = Q(-A, -B2, ye), b = Q(A, -B2, ye), c = Q(A, B2, ye), f = Q(-A, B2, ye), r0 = Q(-e, 0, ye + rise), r1 = Q(e, 0, ye + rise);
+      S.quad(a, b, r1, r0, col, MAT.ROOF); S.quad(c, f, r0, r1, col, MAT.ROOF); S.tri(f, a, r0, col, MAT.ROOF); S.tri(b, c, r1, col, MAT.ROOF);
+    },
+    // gambrel (Massachusetts Hall / Wadsworth House): steep lower slopes then shallow upper ones
+    gambrel(u, v, hu, hv, ye, rise, col, wallCol = d.wc) {
+      const k = 0.62, a = P(u - hu, v - hv, ye), b = P(u + hu, v - hv, ye), c = P(u + hu, v + hv, ye), e = P(u - hu, v + hv, ye);
+      const m0 = P(u - hu, v - hv * k, ye + rise * 0.62), m1 = P(u + hu, v - hv * k, ye + rise * 0.62), n0 = P(u - hu, v + hv * k, ye + rise * 0.62), n1 = P(u + hu, v + hv * k, ye + rise * 0.62);
+      const r0 = P(u - hu, v, ye + rise), r1 = P(u + hu, v, ye + rise);
+      S.quad(a, b, m1, m0, col, MAT.ROOF); S.quad(m0, m1, r1, r0, col, MAT.ROOF); S.quad(c, e, n0, n1, col, MAT.ROOF); S.quad(n1, n0, r0, r1, col, MAT.ROOF);
+      for (const [p, q, mm, nn, rr] of [[a, e, m0, n0, r0], [b, c, m1, n1, r1]]) { S.quad(p, q, nn, mm, wallCol); S.tri(mm, nn, rr, wallCol); }
+    },
+    pyramid(u, v, hu, hv, ye, rise, col) {
+      const c = [P(u - hu, v - hv, ye), P(u + hu, v - hv, ye), P(u + hu, v + hv, ye), P(u - hu, v + hv, ye)], t = P(u, v, ye + rise);
+      for (let k = 0; k < 4; k++) S.tri(c[k], c[(k + 1) % 4], t, col, MAT.ROOF);
+    },
+    // the generic parametric roof over the real footprint (fallback)
+    roofOver(rings, shape, rise, ye, col, opts = null) { roof(S, rings, shape, rise, ye, d.wc, col, 0, 0, opts); },
+    flat(rings, y, col, mat = MAT.ROOF) { drape(S, rings, () => y, col, mat, 0, 1e6); },
+    band(rings, y0, y1, depth, col, top = true, under = false) { band(S, rings, y0, y1, depth, col, top, under); },
+    box(u, v, yb, yt, hu, hv, col, mat = 0, yawOff = 0) { const p = P(u, v); S.box(p[0], p[2], yb, yt, hu, hv, Math.atan2(o.ux, o.uz) - Math.PI / 2 + yawOff, col, mat); },
+    cyl(u, v, yb, yt, r0, r1, n, col, mat = 0, cap = true) { const p = P(u, v); S.cyl(p[0], p[2], yb, yt, r0, r1, n, col, mat, cap); },
+    blob(u, v, y, rx, ry, rz, col, mat = 0, half = false) { const p = P(u, v); S.blob(p[0], y, p[2], rx, ry, rz, col, mat, 10, 6, half); },
+    chimney(u, v, yb, yt, col = hex('#8a4535')) { ctx.box(u, v, yb, yt, 0.45, 0.75, col); ctx.box(u, v, yt, yt + 0.15, 0.55, 0.85, shade(col, 0.85)); },
+    // flat quad helper in world coords
+    quad(a, b, c, e, col, mat = 0) { S.quad(a, b, c, e, col, mat); },
+    tri(a, b, c, col, mat = 0) { S.tri(a, b, c, col, mat); },
+  };
+  return ctx;
 }
 
 // ---------------------------------------------------------------- facade detail
