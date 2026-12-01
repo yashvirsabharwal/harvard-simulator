@@ -20,6 +20,7 @@ from shapely.geometry import Polygon, MultiPolygon
 from shapely.validation import make_valid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from roofmesh import roof_tin, parametric_rms
+from specs import SPECS, WIN_CODE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = os.path.join(ROOT, '.cache')
@@ -768,20 +769,52 @@ for b in buildings:
             roof_c = pick(SLATE if campus_b else SHINGLE, b['id'] * 7)
         else:
             roof_c = pick(FLATROOF, b['id'])
+    # ---- facade detail: hand-written spec for named buildings, otherwise defaults by type
+    sp = SPECS.get(name) or {}
+    if sp.get('wall'):
+        wall_c = sp['wall']
+    if sp.get('win'):
+        win = WIN_CODE[sp['win']]
+    if sp.get('roof'):
+        roof_c = sp['roof']
+    trim_c, plinth, cornice, belt, quoins, dormers, balus = None, None, 0.0, 0, False, 0, False
+    if sp:
+        trim_c = sp.get('trim')
+        plinth = sp.get('plinth')
+        cornice = sp.get('cornice', 0.0)
+        belt, quoins, dormers, balus = sp.get('belt', 0), sp.get('quoins', False), sp.get('dormers', 0), sp.get('balustrade', False)
+        src_count['spec'] = src_count.get('spec', 0) + 1
+    elif win in (1, 4) and wall >= 5:
+        # Georgian / commercial masonry: granite base course and a painted or stone cornice
+        brickish = wall_c in BRICK or wall_c in TOWN[:2] or wall_c == TOWN[7]
+        trim_c = '#efece4' if (campus_b and brickish) else ('#d6cdb8' if brickish else None)
+        plinth = ('#a8a59c', 0.6 if wall < 20 else 0.9)
+        cornice = 0.35 if wall < 20 else 0.5
+    elif win == 3 and wall >= 4:
+        trim_c, cornice = '#efece4', 0.22                 # clapboard: white eave trim
+    elif win == 5:
+        plinth, cornice, trim_c = ('#a8a59c', 0.8), 0.4, '#d6cdb8'
     fh = floor_h if win != 5 else min(wall - min_h, 25)
-    # floors: OSM's counted storeys beat a guessed storey height
+    # floors: the spec's storeys, then OSM's counted storeys, beat a guessed storey height
     fl = int(round(levels)) if (t.get('building:levels') and levels and 0 < levels < 60 and win not in (0, 5)) else 0
+    if sp.get('floors') and win not in (0, 5):
+        fl = sp['floors']
     ridge = 1 if (shape == 1 and src == 'lidar' and ridge_across(rings, st['gref'])) else 0
     zones = []
     if src == 'lidar' and not b['part'] and st['pitched'] < 0.35 and abs(area(rings[0])) > 150 and name != 'Memorial Hall Tower':
         zones = height_zones(rings, st['gref'], wall)
     b.update(wall=wall, rise=rise, top=top_h, shape=shape, src=src, zones=zones, wall_c=wall_c)
+    fx = (1 if plinth else 0) | (2 if cornice else 0) | (4 if belt == 1 else 0) | (8 if belt == 2 else 0) | \
+         (16 if quoins is True else 0) | (32 if balus else 0) | (64 if quoins == 'boards' else 0)
     B_OUT.append(dict(rings=rings, wall=wall, minh=min_h, shape=shape, rise=rise, wc=col(wall_c), rc=roof_c, win=win,
+                      fx=fx, trim=col(trim_c or wall_c), plc=col(plinth[0]) if plinth else 0, plh=plinth[1] if plinth else 0,
+                      cor=cornice, dorm=dormers,
                       fh=fh, name=name_idx(name), top=top_h, fl=fl, ridge=ridge, gref=(st['gref'] - DATUM) if st else None,
                       cand=src == 'lidar' and not b['part'] and not zones and abs(area(rings[0])) >= 40 and name != 'Memorial Hall Tower'))
     for zr, zh in zones:
         zc = ortho_colour(zr, 1) or roof_c
         B_OUT.append(dict(rings=zr, wall=zh, minh=0, shape=0, rise=0, wc=col(wall_c), rc=zc, win=win, fh=fh,
+                          fx=2 if cornice else 0, trim=col(trim_c or wall_c), plc=0, plh=0, cor=cornice, dorm=0,
                           name=-1, top=zh, fl=0, ridge=0, gref=None))
         src_count['zones'] = src_count.get('zones', 0) + 1
 log('building height sources:', src_count)
@@ -1559,6 +1592,12 @@ put('B.fl', np.array([min(b['fl'], 255) for b in B_OUT], np.uint8))
 put('B.ridge', np.array([b['ridge'] for b in B_OUT], np.uint8))
 # roof TINs: per building a flag; edge heights for every outline vertex; interior points relative to the first vertex
 put('B.tin', np.array([1 if b.get('tin') else 0 for b in B_OUT], np.uint8))
+put('B.fx', np.array([b['fx'] for b in B_OUT], np.uint8))
+put('B.trim', np.array([b['trim'] for b in B_OUT], np.uint8))
+put('B.plc', np.array([b['plc'] for b in B_OUT], np.uint8))
+put('B.plh', np.array([min(255, dmv(b['plh'])) for b in B_OUT], np.uint8))
+put('B.cor', np.array([min(255, int(round(b['cor'] * 100))) for b in B_OUT], np.uint8))   # cm
+put('B.dorm', np.array([min(255, b['dorm']) for b in B_OUT], np.uint8))
 sh_, xn_, xp_ = [], [], []
 for b in B_OUT:
     if not b.get('tin'):

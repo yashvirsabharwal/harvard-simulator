@@ -210,7 +210,7 @@ void main(){
   if (m == 1 && vWin.x > 0.5) {
     int st = int(vWin.x+0.5);
     float fh = vWin.y/10.0, nf = vWin.z, nc = vWin.w;
-    float sp = st==2 ? 1.6 : (st==3 ? 2.6 : (st==4 ? 3.2 : (st==5 ? 4.2 : 3.1)));
+    float sp = st==2 ? 1.6 : (st==3 ? 2.6 : (st==4 ? 3.2 : (st==5 ? 4.2 : (st>=6 ? 3.0 : 3.1))));
     float u = vUV.x, v = vUV.y;
     float col = floor(u/sp), fx = fract(u/sp);
     float fl = floor(v/fh), fy = fract(v/fh);
@@ -227,13 +227,22 @@ void main(){
       c = mix(c * (0.97 + 0.06 * vn(vec2(u, v) * 0.7)), mix(bc, mc, mortar), near);
     } else c *= (0.95 + 0.05 * vn(vec2(u, v) * 1.3)) * (1.0 - 0.05 * near * step(0.985, fract(v / 1.5)));   // stone/concrete: panel joints
     if (col >= 0.0 && col < nc && fl < nf) {
-      float ww = st==2 ? 0.46 : (st==3 ? 0.17 : (st==5 ? 0.16 : 0.2));
-      float y0 = st==2 ? 0.30 : (st==5 ? 0.12 : 0.24), y1 = st==2 ? 0.92 : (st==5 ? 0.86 : 0.80);
+      float ww = st==2 ? 0.46 : (st==3 ? 0.17 : (st==5 ? 0.16 : (st>=6 ? 0.18 : 0.2)));
+      float y0 = st==2 ? 0.30 : (st==5 ? 0.12 : 0.24), y1 = st==2 ? 0.92 : (st==5 ? 0.86 : (st>=6 ? 0.86 : 0.80));
       if (st==4 && fl < 0.5) { ww = 0.44; y0 = 0.08; y1 = 0.88; }
       if (st==5) { fl = 0.0; }
       float dx = abs(fx-0.5), inX = step(dx, ww), inY = step(y0, fy)*step(fy, y1);
       float frame = st==2 ? 0.0 : 0.035;
       float fX = step(dx, ww+frame), fY = step(y0-frame*1.6, fy)*step(fy, y1+frame*1.6);
+      if (st >= 6) {   // round-headed (6) or pointed Gothic (7) window heads, in metres
+        float wm = ww * sp, fm = frame * sp, xm = dx * sp, ym = (fy - y1) * fh + wm * (st == 7 ? 1.4 : 1.0);
+        float r = wm, inA, fA;
+        if (st == 6) { inA = step(length(vec2(xm, max(ym, 0.0))), r); fA = step(length(vec2(xm, max(ym, 0.0))), r + fm); }
+        else { inA = step(length(vec2(xm + r, max(ym, 0.0))), 2.0 * r) * step(0.0, 2.0 * r - xm - r) ; fA = step(length(vec2(xm + r + fm, max(ym, 0.0))), 2.0 * r + 2.0 * fm); }
+        float yTop = y1 + (st == 7 ? 1.4 : 1.0) * wm / fh;
+        inY = step(y0, fy) * step(fy, yTop); fY = step(y0 - frame * 1.6, fy) * step(fy, yTop + frame);
+        inX *= inA; fX *= fA;
+      }
       vec3 trim = (st==1||st==3) ? vec3(0.93,0.92,0.88) : c*0.55;
       if (fX*fY > 0.5 && inX*inY < 0.5) c = trim;
       // limestone sill and flat lintel around Georgian windows on brick

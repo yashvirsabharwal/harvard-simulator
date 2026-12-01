@@ -4,7 +4,7 @@ import Delaunator from 'delaunator';
 import { Builder, MAT } from './gl.js';
 import { polys, lines, hex, terrain } from './data.js';
 
-const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2]; // window spacing per style — must match the shader
+const SP = [0, 3.1, 1.6, 2.6, 3.2, 4.2, 3.0, 3.0]; // window spacing per style — must match the shader
 
 const shade = (c, k) => [Math.min(255, c[0] * k) | 0, Math.min(255, c[1] * k) | 0, Math.min(255, c[2] * k) | 0];
 const hash = (a, b = 0) => { const s = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return s - Math.floor(s); };
@@ -263,6 +263,7 @@ export function buildWorld(W, R, opts = {}) {
   const BP = polys(W, 'B');
   const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
   const bFl = A['B.fl'], bRidge = A['B.ridge'];
+  const bFx = A['B.fx'], bTrim = A['B.trim'], bPlc = A['B.plc'], bPlh = A['B.plh'], bCor = A['B.cor'], bDorm = A['B.dorm'];
   // measured roofs: per-vertex edge heights + interior LiDAR points (whole-cell steps), decoded in order
   const bTin = A['B.tin'], tEy = A['RT.ey'], tN = A['RT.n'], tP = A['RT.p'], [LGX, LGZ] = W.lg || [0, 0];
   let cE = 0, cN = 0, cP = 0;
@@ -316,8 +317,11 @@ export function buildWorld(W, R, opts = {}) {
     }
     if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: y1 });
     // roof
+    const fx = bFx ? bFx[i] : 0, trim = bTrim ? pal[bTrim[i]] : wc;
+    if (fx) facade(S, rings, fx, g, y0, y1, minh, fh, nF, trim, bPlc ? pal[bPlc[i]] : trim, bPlh ? bPlh[i] / 10 : 0, bCor ? bCor[i] / 100 : 0);
+    const deco = { dorm: bDorm ? bDorm[i] : 0, trim };
     if (tin) tinRoof(S, rings, tin, shade(rc, 0.95 + hash(i, 3) * 0.1));
-    else roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0);
+    else roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0, deco);
   }
   stats.buildings = BP.length;
 
@@ -526,6 +530,76 @@ export function buildWorld(W, R, opts = {}) {
   };
 }
 
+// ---------------------------------------------------------------- facade detail
+// outward-offset copy of a ring (mitred), pointing away from the solid
+function offsetRing(r, rings, d) {
+  const n = r.length / 2, out = new Float32Array(n * 2);
+  let sgn = 1;
+  { // which side is outside? test just off the middle of the longest edge
+    let best = 0, bk = 0;
+    for (let k = 0; k < n; k++) { const L = Math.hypot(r[((k + 1) % n) * 2] - r[k * 2], r[((k + 1) % n) * 2 + 1] - r[k * 2 + 1]); if (L > best) { best = L; bk = k; } }
+    const ax = r[bk * 2], az = r[bk * 2 + 1], bx = r[((bk + 1) % n) * 2], bz = r[((bk + 1) % n) * 2 + 1], L = best || 1;
+    const nx = -(bz - az) / L, nz = (bx - ax) / L;
+    if (pipPoly((ax + bx) / 2 + nx * 0.3, (az + bz) / 2 + nz * 0.3, rings)) sgn = -1;
+  }
+  for (let k = 0; k < n; k++) {
+    const p = (k + n - 1) % n, q = (k + 1) % n;
+    let e1x = r[k * 2] - r[p * 2], e1z = r[k * 2 + 1] - r[p * 2 + 1], e2x = r[q * 2] - r[k * 2], e2z = r[q * 2 + 1] - r[k * 2 + 1];
+    const l1 = Math.hypot(e1x, e1z) || 1, l2 = Math.hypot(e2x, e2z) || 1;
+    const n1x = -e1z / l1 * sgn, n1z = e1x / l1 * sgn, n2x = -e2z / l2 * sgn, n2z = e2x / l2 * sgn;
+    let mx = n1x + n2x, mz = n1z + n2z; const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
+    const k2 = d / Math.max(0.35, mx * n1x + mz * n1z);
+    out[k * 2] = r[k * 2] + mx * k2; out[k * 2 + 1] = r[k * 2 + 1] + mz * k2;
+  }
+  return out;
+}
+// a band hugging the walls between y0 and y1, standing `d` proud of them: one shared-vertex strip for the face,
+// one for the top ledge (and optionally the soffit underneath)
+function band(S, rings, y0, y1, d, col, top = true, under = false) {
+  for (const r of rings) {
+    const o = offsetRing(r, rings, d), n = r.length / 2;
+    const strip = (ax, ay, bx2, by, c) => {   // ring-closed quad strip between two loops
+      const base = S.n;
+      for (let k = 0; k < n; k++) { S.v(ax(k), ay, bx2(k, 0), c); S.v(ax(k, 1), by, bx2(k, 1), c); }
+      for (let k = 0; k < n; k++) { const q = (k + 1) % n, a0 = base + k * 2, b0 = base + q * 2; S.i3(a0, b0, b0 + 1); S.i3(a0, b0 + 1, a0 + 1); }
+    };
+    // face: offset loop from y0 to y1
+    strip(k => o[k * 2], y0, (k, j) => o[k * 2 + 1], y1, col);
+    if (top) { const base = S.n; for (let k = 0; k < n; k++) { S.v(r[k * 2], y1, r[k * 2 + 1], shade(col, 1.05)); S.v(o[k * 2], y1, o[k * 2 + 1], shade(col, 1.05)); }
+      for (let k = 0; k < n; k++) { const q = (k + 1) % n, a0 = base + k * 2, b0 = base + q * 2; S.i3(a0, b0, b0 + 1); S.i3(a0, b0 + 1, a0 + 1); } }
+    if (under) { const base = S.n; for (let k = 0; k < n; k++) { S.v(r[k * 2], y0, r[k * 2 + 1], shade(col, 0.8)); S.v(o[k * 2], y0, o[k * 2 + 1], shade(col, 0.8)); }
+      for (let k = 0; k < n; k++) { const q = (k + 1) % n, a0 = base + k * 2, b0 = base + q * 2; S.i3(a0, b0, b0 + 1); S.i3(a0, b0 + 1, a0 + 1); } }
+  }
+}
+function facade(S, rings, fx, g, y0, y1, minh, fh, nF, trim, plc, plh, cor) {
+  const h = y1 - g;
+  if (fx & 1 && plh > 0 && minh < 1) band(S, rings, y0, g + Math.min(plh, h * 0.3), 0.07, plc, true);
+  if (fx & 2 && cor > 0 && h > 3) band(S, rings, y1 - cor, y1, Math.min(0.12 + cor * 0.35, 0.45), trim, true, true);   // cornice
+  if ((fx & 4 || fx & 8) && nF >= 2) {
+    const last = fx & 8 ? nF - 1 : 1;
+    for (let f = 1; f <= last; f++) { const y = g + fh * f; if (y < y1 - cor - 0.5) band(S, rings, y - 0.13, y + 0.13, 0.05, trim); }
+  }
+  if (fx & 16 || fx & 64) {   // stone quoins / white clapboard corner boards on the outer corners
+    const r = rings[0], n = r.length / 2;
+    for (let k = 0; k < n; k++) {
+      const p = (k + n - 1) % n, q = (k + 1) % n;
+      const e1x = r[k * 2] - r[p * 2], e1z = r[k * 2 + 1] - r[p * 2 + 1], e2x = r[q * 2] - r[k * 2], e2z = r[q * 2 + 1] - r[k * 2 + 1];
+      const cosA = (e1x * e2x + e1z * e2z) / ((Math.hypot(e1x, e1z) * Math.hypot(e2x, e2z)) || 1);
+      if (cosA > 0.6 || Math.hypot(e2x, e2z) < 2) continue;      // only real corners
+      const x = r[k * 2], z = r[k * 2 + 1], yaw = Math.atan2(e2x, e2z) - Math.PI / 2;
+      const top = y1 - (fx & 2 ? cor * 1.7 : 0), bot = g + (fx & 1 ? Math.min(plh, h * 0.3) : 0);
+      if (fx & 64) { S.box(x, z, bot, top, 0.14, 0.14, yaw, trim); continue; }
+      for (let y = bot, j = 0; y + 0.5 < top; y += 0.62, j++) S.box(x, z, y, y + 0.55, j % 2 ? 0.42 : 0.26, j % 2 ? 0.26 : 0.42, yaw, trim);
+    }
+  }
+  if (fx & 32) {   // roof balustrade
+    const r = rings[0], n = r.length / 2, pts = new Float32Array(n * 2 + 2);
+    pts.set(r); pts[n * 2] = r[0]; pts[n * 2 + 1] = r[1];
+    wallStrip(S, pts, 0.95, () => y1, trim, MAT.RAIL);
+    band(S, [rings[0]], y1 + 0.85, y1 + 1.0, 0.05, trim);
+  }
+}
+
 // first edge height (dm) of a TIN building: the running sum restarts per building
 function acc0(ey, start) { return ey[start]; }
 
@@ -570,7 +644,7 @@ function tinRoof(S, rings, tin, col) {
 }
 
 // ---------------------------------------------------------------- roofs
-function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
+function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0, deco = null) {
   const outer = rings[0];
   const rcol = shade(rc, 0.95 + hash(i, 3) * 0.1);
   const flat = () => drape(S, rings, () => y1, rcol, MAT.ROOF, 0, 1e6);
@@ -592,6 +666,26 @@ function roof(S, rings, shape, rise, y1, wc, rc, i, across = 0) {
     const c = P(0, 0, top), p = [P(-hl, -hw, y1), P(hl, -hw, y1), P(hl, hw, y1), P(-hl, hw, y1)];
     for (let k = 0; k < 4; k++) S.tri(p[k], p[(k + 1) % 4], c, rcol, MAT.ROOF);
     return;
+  }
+  // dormers: little gabled boxes on both long slopes, white-trimmed, with a window
+  if (deco && deco.dorm && rect && (shape === 1 || shape === 2 || shape === 5) && hw > 3 && rise > 2) {
+    const nd = Math.min(deco.dorm, Math.floor((2 * hl - 4) / 3.2));
+    for (let k = 0; k < nd; k++) for (const sg of [1, -1]) {
+      const u = -hl + 2 + (k + 0.5) * (2 * hl - 4) / nd, v = sg * hw * 0.55;
+      const yb = y1 + rise * (1 - Math.abs(v) / hw) - 0.3, dw = 0.85, dd = hw * 0.32, dh = 1.7;
+      const c = P(u, v + sg * dd * 0.5, 0);
+      const yaw = Math.atan2(o.ux, o.uz) + Math.PI / 2;
+      S.box(c[0], c[2], yb - 0.6, yb + dh, dw, dd * 0.5, yaw, deco.trim);
+      const f = P(u, v + sg * dd + sg * 0.02, 0), gx = o.uz * -sg, gz = o.ux * sg;
+      S.quad([f[0] - o.ux * 0.45, yb + 0.25, f[2] - o.uz * 0.45], [f[0] + o.ux * 0.45, yb + 0.25, f[2] + o.uz * 0.45],
+             [f[0] + o.ux * 0.45, yb + 1.45, f[2] + o.uz * 0.45], [f[0] - o.ux * 0.45, yb + 1.45, f[2] - o.uz * 0.45], [38, 44, 52], MAT.GLASS);
+      const a0 = P(u - dw, v - sg * dd * 0.5 + sg * dd, yb + dh), a1 = P(u + dw, v - sg * dd * 0.5 + sg * dd, yb + dh);
+      const b0 = P(u - dw, v - sg * dd * 0.5, yb + dh), b1 = P(u + dw, v - sg * dd * 0.5, yb + dh);
+      const ap = P(u, v - sg * dd * 0.5 + sg * dd, yb + dh + 0.7), bp = P(u, v - sg * dd * 0.5, yb + dh + 0.7);
+      S.quad(a0, b0, bp, ap, rcol, MAT.ROOF); S.quad(a1, b1, bp, ap, rcol, MAT.ROOF);
+      S.tri(a0, a1, ap, deco.trim);
+      void gx; void gz;
+    }
   }
   if (rect && shape === 1) {               // gable along the long axis
     const a = P(-hl, -hw, y1), b = P(hl, -hw, y1), c = P(hl, hw, y1), d = P(-hl, hw, y1), r0 = P(-hl, 0, top), r1 = P(hl, 0, top);
