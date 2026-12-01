@@ -31,7 +31,9 @@ function boxDist(mn, mx, c) {
 async function main() {
   const canvas = document.getElementById('gl');
   const R = createRenderer(canvas);
+  const facP = fetch(`tex/facades/manifest.json?v=${globalThis.__dataV || 1}`).then(r => r.ok ? r.json() : []).catch(() => []);
   const W = await loadWorld(`data/world.bin.gz?v=${globalThis.__dataV || 1}`, f => { bar.style.transform = `scaleX(${0.75 * f})`; });
+  W.facades = await facP;
   bar.style.transform = 'scaleX(0.85)';
   await new Promise(r => setTimeout(r, 30));      // let the bar paint before the synchronous build
 
@@ -40,6 +42,18 @@ async function main() {
   const physics = createPhysics(world, W);
   console.info('world built in', Math.round(performance.now() - t0), 'ms', world.stats);
 
+  // facade photos: each wall falls back to its procedural style until its photo arrives
+  if (world.facadeInfo.length) {
+    R.setFacadeInfo(world.facadeInfo);
+    (async () => {
+      try {
+        const small = matchMedia('(pointer: coarse)').matches, w = small ? 512 : 1024, h = small ? 256 : 512, v = globalThis.__dataV || 1;
+        const imgs = await Promise.all(W.facades.slice(0, 64).map(async f => createImageBitmap(await (await fetch(`tex/facades/${f.file}?v=${v}`)).blob(), { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })));
+        R.setFacades(imgs, w, h);
+        for (const im of imgs) im.close && im.close();
+      } catch (e) { console.warn('facade photos unavailable', e); }
+    })();
+  }
   // sky view factor (ambient occlusion), row-delta coded mod 256
   if (W.A.ao && W.ao) {
     const { nx, nz, d } = W.ao, src = W.A.ao, ao = new Uint8Array(nx * nz);

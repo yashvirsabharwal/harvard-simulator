@@ -266,6 +266,28 @@ export function buildWorld(W, R, opts = {}) {
   const bFl = A['B.fl'], bRidge = A['B.ridge'];
   const bName = A['B.name'], bTop = A['B.top'], bCm = A['B.cm'];
   const cmStyle = [], lmBuilt = new Set();   // per-building styling for the city meshes; buildings a landmark module drew
+  // rectified facade photos (public/tex/facades/manifest.json): which wall each one shows
+  const FAC = W.facades || [], facByName = new Map(), facadeInfo = FAC.map(f => ({ w: f.width_m, h: f.height_m, tile: !!f.tile, style: 0 }));
+  FAC.forEach((f, k) => { if (!facByName.has(f.building)) facByName.set(f.building, []); facByName.get(f.building).push({ ...f, k }); });
+  // wall with outward normal (nx,nz) through (px,pz), length L, spanning ur0..ur1 along r = (nz,-nx) (left->right seen from outside)
+  const pickFacade = (bi, nx, nz, px, pz, L, ur0, style) => {
+    const list = bi >= 0 && bName[bi] >= 0 ? facByName.get(W.names[bName[bi]]) : null;
+    if (!list || L < 3) return null;
+    const rx = nz, rz = -nx;
+    let hit = null;
+    for (const f of list) {
+      const [[ax, az], [bx, bz]] = f.edge, el = Math.hypot(bx - ax, bz - az) || 1;
+      const fnx = Math.sin(f.faces_deg * Math.PI / 180), fnz = -Math.cos(f.faces_deg * Math.PI / 180);
+      if (fnx * nx + fnz * nz < 0.85 || Math.abs(((bx - ax) * nx + (bz - az) * nz) / el) > 0.2) continue;
+      if (Math.abs(nx * (ax - px) + nz * (az - pz)) > 3) continue;
+      hit = { k: f.k, u0: Math.min(ax * rx + az * rz, bx * rx + bz * rz), s: 1 }; break;
+    }
+    if (!hit) for (const f of list) {
+      if (f.apply_to_similar && (f.tile || (L / f.width_m > 0.75 && L / f.width_m < 1.33))) { hit = { k: f.k, u0: ur0, s: f.tile ? 1 : f.width_m / L }; break; }
+    }
+    if (hit) { facadeInfo[hit.k].style = style; hit.rx = rx; hit.rz = rz; }
+    return hit;
+  };
   const lmClaims = [];   // footprints whose hand-made module replaces the generic landmark add-ons
   const bFx = A['B.fx'], bTrim = A['B.trim'], bPlc = A['B.plc'], bPlh = A['B.plh'], bCor = A['B.cor'], bDorm = A['B.dorm'], bGab = A['B.gab'];
   // measured roofs: per-vertex edge heights + interior LiDAR points (whole-cell steps), decoded in order
@@ -318,7 +340,7 @@ export function buildWorld(W, R, opts = {}) {
     }
     // the city's photogrammetric mesh replaces our extruded walls and roof; the footprint still collides
     if (bCm && bCm[i]) {
-      cmStyle[i] = { g, wc, rc, style, fh, nF, i };
+      cmStyle[i] = { g, wc, rc, style, fh, nF, i, rings };
       for (const r of rings) { const m = r.length / 2; if (minh < 2) for (let k = 0; k < m; k++) col.segs.push(r[k * 2], r[k * 2 + 1], r[((k + 1) % m) * 2], r[((k + 1) % m) * 2 + 1], 0.05); }
       if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: y1 });
       continue;
@@ -332,11 +354,18 @@ export function buildWorld(W, R, opts = {}) {
         const L = Math.hypot(bx - ax, bz - az);
         if (L < 0.01) continue;
         const sp = SP[style] || 3, cols = style && L > sp * 0.8 ? Math.floor(L / sp) : 0, off = (L - cols * sp) / 2;
-        const win = [style, Math.round(fh * 10), nF, cols];
+        let win = [style, Math.round(fh * 10), nF, cols];
         const c = shade(wc, 0.97 + hash(i, k) * 0.06);
-        const a0 = S.v(ax, y0, az, c, MAT.WALL, -off, y0 - g, win), a1 = S.v(bx, y0, bz, c, MAT.WALL, L - off, y0 - g, win);
+        // a photographed wall? (outward normal: the side away from the footprint)
+        let nx = (bz - az) / L, nz = -(bx - ax) / L;
+        if (pipPoly((ax + bx) / 2 + nx * 0.3, (az + bz) / 2 + nz * 0.3, rings)) { nx = -nx; nz = -nz; }
+        const ph = FAC.length ? pickFacade(i, nx, nz, ax, az, L, Math.min(ax * nz - az * nx, bx * nz - bz * nx), style) : null;
+        const mat = ph ? MAT.PHOTO : MAT.WALL, U = ph ? (x, z) => ((x * ph.rx + z * ph.rz) - ph.u0) * ph.s : null;
+        if (ph) win = [ph.k, Math.round(fh * 10), nF, cols];
+        const ua = ph ? U(ax, az) : -off, ub = ph ? U(bx, bz) : L - off;
+        const a0 = S.v(ax, y0, az, c, mat, ua, y0 - g, win), a1 = S.v(bx, y0, bz, c, mat, ub, y0 - g, win);
         const ta = tin ? tin.ey[base + k] : y1, tb = tin ? tin.ey[base + (k + 1) % m] : y1;
-        const a2 = S.v(bx, tb, bz, c, MAT.WALL, L - off, tb - g, win), a3 = S.v(ax, ta, az, c, MAT.WALL, -off, ta - g, win);
+        const a2 = S.v(bx, tb, bz, c, mat, ub, tb - g, win), a3 = S.v(ax, ta, az, c, mat, ua, ta - g, win);
         S.i3(a0, a1, a2); S.i3(a0, a2, a3);
         if (minh < 2) col.segs.push(ax, az, bx, bz, 0.05);
       }
@@ -350,7 +379,7 @@ export function buildWorld(W, R, opts = {}) {
     else roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0, deco);
   }
   stats.buildings = BP.length;
-  if (A['CM.b']) stats.cityMeshes = cityMeshes(A, W.cmq, cmStyle, lmBuilt, bCm, H, ST, pal);
+  if (A['CM.b']) stats.cityMeshes = cityMeshes(A, W.cmq, cmStyle, lmBuilt, bCm, H, ST, pal, FAC.length ? pickFacade : null);
 
   // stairs: real ~16.5 cm risers. Bottom, top and climb direction are fitted to the LiDAR ground under each surveyed stair.
   const STP = polys(W, 'ST'), stc = hex('#bdb6aa'), STLO = A['ST.lo'], STHI = A['ST.hi'], STD = A['ST.dir'];
@@ -641,7 +670,7 @@ export function buildWorld(W, R, opts = {}) {
   inst.lamps = R.instances(R.upload(lamps), new Uint8Array(hI), nL);
 
   return {
-    T, H, far: R.upload(far), ground: GL.map(t => t.upload(R)), static: ST.upload(R), inst, col, stats, bInfo, lampPos,
+    T, H, far: R.upload(far), ground: GL.map(t => t.upload(R)), static: ST.upload(R), inst, col, stats, bInfo, lampPos, facadeInfo,
   };
 }
 
@@ -1041,7 +1070,7 @@ function landmark(S, l, H, col) {
 // ---------------------------------------------------------------- City of Cambridge 3D buildings
 // Photogrammetric meshes (CyberCity 3D, ~10 cm), welded and quantised by tools/build_world.py. Each flat wall gets its
 // own centred window grid from the building's style; roofs take the measured roof colour and the slate/gravel shader.
-function cityMeshes(A, q, cmStyle, lmBuilt, bCm, H, ST, pal) {
+function cityMeshes(A, q, cmStyle, lmBuilt, bCm, H, ST, pal, pickFacade) {
   const FB = A['CM.b'], NV = A['CM.nv'], NT = A['CM.nt'], DV = A['CM.v'], DI = A['CM.i'];
   let pv = 0, pi = 0, idx = 0, drawn = 0;
   const def = { g: 0, wc: hex('#b9b2a6'), rc: [120, 118, 116], style: 2, fh: 3.4, nF: 0, i: 0 };
@@ -1070,8 +1099,8 @@ function cityMeshes(A, q, cmStyle, lmBuilt, bCm, H, ST, pal) {
       const h = Math.hypot(nx, nz) || 1, hx = nx / h, hz = nz / h, d = hx * P[a] + hz * P[a + 2];
       const key = Math.round(Math.atan2(hx, hz) * 36 / Math.PI) + ':' + Math.round(d / 0.4);
       let pl = planes.get(key);
-      if (!pl) planes.set(key, pl = { tx: -hz, tz: hx, t: [], u0: 1e9, u1: -1e9 });
-      pl.t.push(t);
+      if (!pl) planes.set(key, pl = { tx: -hz, tz: hx, hx, hz, px: P[a], pz: P[a + 2], cx: 0, cz: 0, t: [], u0: 1e9, u1: -1e9 });
+      pl.t.push(t); pl.cx += (P[a] + P[b] + P[c]) / 3; pl.cz += (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
       for (const v of [a, b, c]) { const u = pl.tx * P[v] + pl.tz * P[v + 2]; pl.u0 = Math.min(pl.u0, u); pl.u1 = Math.max(pl.u1, u); }
     }
     const sp = SP[st.style] || 3;
@@ -1079,10 +1108,19 @@ function cityMeshes(A, q, cmStyle, lmBuilt, bCm, H, ST, pal) {
       const L = pl.u1 - pl.u0, cols = st.style && L > sp * 0.8 ? Math.floor(L / sp) : 0, off = (L - cols * sp) / 2;
       const win = [st.style, Math.round(st.fh * 10), st.nF || Math.max(0, Math.floor((maxY(P, pl.t, T) - st.g - 0.4) / st.fh)), cols];
       const c = shade(st.wc, 0.96 + hash(st.i, pl.t[0]) * 0.08), map = new Map();
+      // photographed wall? r = -tangent runs left->right seen from outside, so its span is (-u1 .. -u0)
+      let ph = null;
+      if (pickFacade && st.rings && L > 3) {
+        const cx = pl.cx / pl.t.length, cz = pl.cz / pl.t.length, out = !pipPoly(cx + pl.hx * 0.6, cz + pl.hz * 0.6, st.rings);
+        ph = out ? pickFacade(bi, pl.hx, pl.hz, cx, cz, L, -pl.u1, st.style) : pickFacade(bi, -pl.hx, -pl.hz, cx, cz, L, pl.u0, st.style);
+      }
+      if (ph) win[0] = ph.k;
       const vtx = v => {
         let o = map.get(v); if (o !== undefined) return o;
         const X = P[v * 3], Y = P[v * 3 + 1], Z = P[v * 3 + 2];
-        o = S.v(X, Y, Z, c, MAT.WALL, pl.tx * X + pl.tz * Z - pl.u0 - off, Y - st.g, win); map.set(v, o); return o;
+        o = ph ? S.v(X, Y, Z, c, MAT.PHOTO, ((X * ph.rx + Z * ph.rz) - ph.u0) * ph.s, Y - st.g, win)
+          : S.v(X, Y, Z, c, MAT.WALL, pl.tx * X + pl.tz * Z - pl.u0 - off, Y - st.g, win);
+        map.set(v, o); return o;
       };
       for (const t of pl.t) S.i3(vtx(T[t * 3]), vtx(T[t * 3 + 1]), vtx(T[t * 3 + 2]));
     }

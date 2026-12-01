@@ -48,7 +48,7 @@ export const M4 = {
 // ---------------------------------------------------------------- vertex builder
 // layout (28 bytes): pos f32x3 | colour u8x4 (rgb + material) | uv f32x2 | win u8x4 (style, floor dm, floors, cols)
 export const STRIDE = 28;
-export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8, POOL: 9, ROOF: 10, GRASS: 11, ASPHALT: 12, PAVERS: 13, CONCRETE: 14 };
+export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8, POOL: 9, ROOF: 10, GRASS: 11, ASPHALT: 12, PAVERS: 13, CONCRETE: 14, PHOTO: 15 };
 
 export class Builder {
   constructor(cap = 1 << 14) {
@@ -164,6 +164,8 @@ uniform highp sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform vec3 uSha
 uniform highp sampler2DArray uOrtho; uniform vec4 uOG; uniform vec2 uON; uniform float uOrthoOn; uniform float uGroundPass;
 // sky view factor baked from LiDAR (ambient occlusion): uAOG = (x0, z0, width m, depth m)
 uniform sampler2D uAO; uniform vec4 uAOG;
+// rectified facade photos: one layer per photographed wall; uFL[layer] = (width m, height m, tiles?, fallback window style)
+uniform highp sampler2DArray uFacade; uniform vec4 uFL[64];
 out vec4 o;
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
@@ -211,6 +213,20 @@ void main(){
   vec3 glow = vec3(0.0);
   float spec = 0.0;
   int m = vMat;
+  vec4 win = vWin;
+  if (m == 15) {   // photo facade: uv = metres from the photo's left edge / above the ground; vWin = (layer, fh, floors, cols)
+    int L = int(vWin.x + 0.5);
+    vec4 fl = uFL[L];
+    float u = vUV.x / max(fl.x, 0.01), v = vUV.y / max(fl.y, 0.01);
+    if (fl.x > 0.0 && v >= 0.0 && v <= 1.0 && (fl.z > 0.5 || (u >= 0.0 && u <= 1.0))) {
+      vec3 ph = texture(uFacade, vec3(fl.z > 0.5 ? fract(u) : u, 1.0 - v, float(L))).rgb;
+      c = ph * 1.03;
+      float pane = 1.0 - smoothstep(0.07, 0.2, lum(ph));            // dark glass in the photo
+      float rnd = h21(floor(vec2(vUV.x / 1.6, vUV.y / 3.2)) + float(L) * 7.13);
+      glow = vec3(1.0, 0.78, 0.45) * pane * step(0.55, rnd) * uNight * 0.8;
+      spec = 0.2 * pane;
+    } else { m = 1; win = vec4(fl.w, vWin.yzw); }                     // past the photo (or not loaded yet): procedural wall
+  }
   if (m == 8) { // see-through railing: vertical bars + top/bottom/mid rails; height comes in vWin.y (dm)
     float top = max(vWin.y/10.0, 0.6), v = vUV.y;
     bool bar = fract(vUV.x/0.14) < 0.26;
@@ -227,9 +243,9 @@ void main(){
   if (m == 6) { // bare winter crown: a twiggy dither
     if (h31(floor(vPos*7.0)) < 0.8) discard;
   }
-  if (m == 1 && vWin.x > 0.5) {
-    int st = int(vWin.x+0.5);
-    float fh = vWin.y/10.0, nf = vWin.z, nc = vWin.w;
+  if (m == 1 && win.x > 0.5) {
+    int st = int(win.x+0.5);
+    float fh = win.y/10.0, nf = win.z, nc = win.w;
     int sh = st >= 8 ? st : 0;            // 8: sash + green shutters, 9: sash + black shutters
     if (sh > 0) st = 1;
     float sp = st==2 ? 1.6 : (st==3 ? 2.6 : (st==4 ? 3.2 : (st==5 ? 4.2 : (st>=6 ? 3.0 : 3.1))));
@@ -341,7 +357,7 @@ void main(){
   // how much sky this point sees: open lawns get it all, narrow streets, courtyards and the feet of walls much less
   float occ = 1.0;
   if (uGroundPass > 0.5) occ = aoAt(vPos.xz);
-  else if (m == 1 || m == 5) occ = mix(aoAt(vPos.xz + n.xz * 1.5), 1.0, smoothstep(0.5, 18.0, vUV.y));
+  else if (m == 1 || m == 5 || m == 15) occ = mix(aoAt(vPos.xz + n.xz * 1.5), 1.0, smoothstep(0.5, 18.0, vUV.y));
   occ = 0.3 + 0.7 * occ;
   amb *= occ;
   dif *= mix(1.0, occ, 0.25);
@@ -448,6 +464,10 @@ export function createRenderer(canvas) {
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, orthoTex);
   gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
   const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  // facade photo array (unit 3) and its per-layer info
+  let facTex = gl.createTexture(); const FL = new Float32Array(64 * 4);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, facTex);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
   // ambient-occlusion grid (unit 2)
   const aoTex = gl.createTexture(); let AOG = new Float32Array([0, 0, 0, 0]);
   gl.bindTexture(gl.TEXTURE_2D, aoTex);
@@ -501,6 +521,7 @@ export function createRenderer(canvas) {
     if (env.shadow) { gl.uniformMatrix4fv(u.uShadowVP, false, env.shadow.VP); gl.uniform3fv(u.uShadowEye, env.shadow.eye); }
     gl.uniform1i(u.uShadow, 0);
     if (u.uAO) { gl.uniform1i(u.uAO, 2); gl.uniform4fv(u.uAOG, AOG); }
+    if (u.uFacade) { gl.uniform1i(u.uFacade, 3); gl.uniform4fv(u['uFL[0]'] || u.uFL, FL); }
     if (u.uOrtho) { gl.uniform1i(u.uOrtho, 1); gl.uniform1f(u.uOrthoOn, ORT ? ORT.on : 0); if (ORT) { gl.uniform4f(u.uOG, ORT.x0, ORT.z0, ORT.s, ORT.pad); gl.uniform2f(u.uON, ORT.nx, ORT.nz); } }
   }
   const ID = M4.trs(0, 0, 0);
@@ -521,6 +542,20 @@ export function createRenderer(canvas) {
       if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       gl.deleteTexture(orthoTex); orthoTex = t;
       ORT = { on: 1, x0: meta.x0, z0: meta.z0, s: meta.s, pad: meta.pad, nx: meta.nx, nz: meta.nz };
+    },
+    // facade layers: info[k] = { w, h, tile, style }; until images arrive each layer falls back to its procedural style
+    setFacadeInfo(info) { info.slice(0, 64).forEach((f, k) => FL.set([0, f.h, f.tile ? 1 : 0, f.style || 0], k * 4)); this._fi = info; },
+    setFacades(images, W, H) {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+      const L = Math.min(64, images.length), levels = Math.floor(Math.log2(Math.max(W, H))) + 1;
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels, gl.RGBA8, W, H, L);
+      for (let k = 0; k < L; k++) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, W, H, 1, gl.RGBA, gl.UNSIGNED_BYTE, images[k]);
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      gl.deleteTexture(facTex); facTex = t;
+      (this._fi || []).slice(0, L).forEach((f, k) => { FL[k * 4] = f.w; });
     },
     setAO(data, nx, nz, x0, z0, d) {
       gl.bindTexture(gl.TEXTURE_2D, aoTex);
@@ -559,6 +594,7 @@ export function createRenderer(canvas) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         env.shadow = { VP: shadow.VP, eye: shadow.eye, strength: shadow.strength };
       }
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, facTex);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, aoTex);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, orthoTex);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, SM.tex);
