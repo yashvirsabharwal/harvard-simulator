@@ -9,3 +9,4 @@ media/
 empty.mjs
 __pycache__/
 dist-*/
+.claude/worktrees/
