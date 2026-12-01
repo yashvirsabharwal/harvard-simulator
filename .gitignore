@@ -7,3 +7,4 @@ tests/dist/
 media/frames/
 media/
 empty.mjs
+__pycache__/

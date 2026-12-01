@@ -3,8 +3,8 @@ const { chromium } = require('playwright');
 const URL = process.argv[2] || 'http://localhost:8080/';
 // In this container two software-rendered (SwiftShader) game clients run at well under 1 fps and
 // every async WebRTC/crypto step waits for a frame, so the handshake takes ~1 min here (about a
-// second on a real GPU). Hence the generous limit.
-const WAIT_MS = Number(process.env.WAIT_MS || 180000);
+// second on a real GPU): host ICE candidates alone take ~20 s to reach the page. Hence the generous limit.
+const WAIT_MS = Number(process.env.WAIT_MS || 240000);
 (async () => {
   // two clients on one machine: let WebRTC use plain local addresses (real users connect over STUN)
   const b = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
@@ -38,7 +38,7 @@ const WAIT_MS = Number(process.env.WAIT_MS || 180000);
     } while (Date.now() - t1 < 30000 && !(v && Math.hypot(v.x - bp.x, v.z - bp.z) < 1.5));
     console.log(v && v.name === 'Bob' ? 'PASS name arrives' : 'FAIL name', JSON.stringify(v));
     console.log(v && Math.hypot(v.x - bp.x, v.z - bp.z) < 1.5 ? 'PASS remote position tracks the other player' : 'FAIL position', JSON.stringify(bp));
-    await A.p.screenshot({ path: process.env.SHOT || '/tmp/mp.png' });
+    await A.p.screenshot({ path: process.env.SHOT || '/tmp/mp.png', timeout: 120000 }).catch(e => console.log('screenshot skipped:', e.message.split('\n')[0]));
   }
   const fps = await Promise.all([A.p, B.p].map(p => p.evaluate(() => new Promise(r => { let n = 0; const t = performance.now(); const f = () => (++n, performance.now() - t < 5000 ? requestAnimationFrame(f) : r(n / 5)); requestAnimationFrame(f); }))));
   console.log('measured fps A/B', fps.map(f => f.toFixed(1)).join(' / '));

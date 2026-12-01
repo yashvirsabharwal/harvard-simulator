@@ -18,6 +18,8 @@ from PIL import Image, ImageDraw
 from skimage import measure
 from shapely.geometry import Polygon, MultiPolygon
 from shapely.validation import make_valid
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from roofmesh import roof_tin, parametric_rms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 C = os.path.join(ROOT, '.cache')
@@ -775,13 +777,48 @@ for b in buildings:
         zones = height_zones(rings, st['gref'], wall)
     b.update(wall=wall, rise=rise, top=top_h, shape=shape, src=src, zones=zones, wall_c=wall_c)
     B_OUT.append(dict(rings=rings, wall=wall, minh=min_h, shape=shape, rise=rise, wc=col(wall_c), rc=roof_c, win=win,
-                      fh=fh, name=name_idx(name), top=top_h, fl=fl, ridge=ridge, gref=(st['gref'] - DATUM) if st else None))
+                      fh=fh, name=name_idx(name), top=top_h, fl=fl, ridge=ridge, gref=(st['gref'] - DATUM) if st else None,
+                      cand=src == 'lidar' and not b['part'] and not zones and abs(area(rings[0])) >= 40 and name != 'Memorial Hall Tower'))
     for zr, zh in zones:
         zc = ortho_colour(zr, 1) or roof_c
         B_OUT.append(dict(rings=zr, wall=zh, minh=0, shape=0, rise=0, wc=col(wall_c), rc=zc, win=win, fh=fh,
                           name=-1, top=zh, fl=0, ridge=0, gref=None))
         src_count['zones'] = src_count.get('zones', 0) + 1
 log('building height sources:', src_count)
+
+# measured roof surfaces (adaptive TIN of the LiDAR roof). Off by default: on noisy slate roofs the TIN reads worse
+# than the fitted parametric roof, which already matches the LiDAR to within ~1 m on most buildings.
+USE_TIN = os.environ.get('TIN_ROOFS') == '1'
+ntin = nx_ = 0
+for ob in B_OUT if USE_TIN else []:
+    ob['tin'] = None
+    if not ob.get('cand'):
+        continue
+    rings = ob['rings']
+    j0, i0, m = raster_mask(rings)
+    if m.size == 0:
+        continue
+    seed = [p_ for r in rings for p_ in r]
+    A = abs(area(rings[0]))
+    hzb = bldz[j0:j0 + m.shape[0], i0:i0 + m.shape[1]] - (ob['gref'] + DATUM) if ob.get('gref') is not None else None   # heights above the building's own ground
+    if hzb is None:
+        continue
+    # keep the clean parametric roof wherever it already matches the LiDAR to within ~1 m
+    rms = parametric_rms(hzb, m, GX0 + i0, GZ0 + j0, rings, ob['shape'], ob['wall'], ob['rise'] if ob['rise'] > 0 else (0 if not ob['shape'] else 6), obb, area)
+    if rms < 1.0:
+        continue
+    r = roof_tin(bldz[j0:j0 + m.shape[0], i0:i0 + m.shape[1]] - DATUM, m, GX0 + i0, GZ0 + j0, seed, tol=0.45,
+                 max_pts=len(seed) + 30 + int(A / 15))
+    if not r or len(r[0]) - len(seed) < 1:
+        continue
+    verts = r[0]
+    # sanity: a measured roof must sit near the measured walls
+    ys = [v[2] for v in verts[:len(seed)]]
+    if max(ys) - min(ys) > 60:
+        continue
+    ob['tin'] = (ys, verts[len(seed):])
+    ntin += 1; nx_ += len(verts) - len(seed)
+log(f'{ntin} measured roofs ({nx_} interior points)')
 
 by_name = {}
 for b in buildings:
@@ -1520,6 +1557,27 @@ put('B.fh', np.array([min(255, max(20, dmv(b['fh']))) for b in B_OUT], np.uint8)
 put('B.name', np.array([b['name'] for b in B_OUT], np.int16))
 put('B.fl', np.array([min(b['fl'], 255) for b in B_OUT], np.uint8))
 put('B.ridge', np.array([b['ridge'] for b in B_OUT], np.uint8))
+# roof TINs: per building a flag; edge heights for every outline vertex; interior points relative to the first vertex
+put('B.tin', np.array([1 if b.get('tin') else 0 for b in B_OUT], np.uint8))
+sh_, xn_, xp_ = [], [], []
+for b in B_OUT:
+    if not b.get('tin'):
+        continue
+    ys, extra = b['tin']
+    prev = 0
+    for y in ys:
+        v = dmv(y); sh_.append(v - prev); prev = v
+    xn_.append(len(extra))
+    # interior points sit on LiDAR cell centres: store whole-metre cell steps in raster order + height deltas
+    cells = sorted((int(round(z - GZ0 - 0.5)), int(round(x - GX0 - 0.5)), y) for x, z, y in extra)
+    # start from the first outline vertex exactly as the client decodes it (decimetre-rounded)
+    pj, pi, py = int(math.floor(dmv(b['rings'][0][0][1]) / 10 - GZ0)), int(math.floor(dmv(b['rings'][0][0][0]) / 10 - GX0)), dmv(ys[0])
+    for j, i, y in cells:
+        xp_ += [i - pi, j - pj, dmv(y) - py]
+        pj, pi, py = j, i, dmv(y)
+put('RT.ey', np.array(sh_, np.int16))
+put('RT.n', np.array(xn_, np.uint16))
+put('RT.p', np.array(xp_, np.int16))
 
 put_polys('A', [r for _, r in areas])
 put('A.k', np.array([k for k, _ in areas], np.uint8))
@@ -1582,6 +1640,7 @@ header = {
     'v': 2,
     'origin': [LAT0, LON0],
     'datum': round(DATUM, 2),
+    'lg': [GX0, GZ0],
     'water': round(WATER_Z - DATUM, 2),
     'bounds': [round(X0, 1), round(Z0, 1), round(X1, 1), round(Z1, 1)],
     'ter': {'x0': tx0, 'z0': tz0, 'd': TD, 'nx': tnx, 'nz': tnz},

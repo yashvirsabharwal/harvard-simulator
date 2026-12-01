@@ -1,5 +1,6 @@
 // Turns the decoded world pack into GPU meshes + the data the player needs for collision.
 import earcut from 'earcut';
+import Delaunator from 'delaunator';
 import { Builder, MAT } from './gl.js';
 import { polys, lines, hex, terrain } from './data.js';
 
@@ -262,6 +263,9 @@ export function buildWorld(W, R, opts = {}) {
   const BP = polys(W, 'B');
   const bWall = A['B.wall'], bMin = A['B.minh'], bRise = A['B.rise'], bShape = A['B.shape'], bWc = A['B.wc'], bRc = A['B.rc'], bWin = A['B.win'], bFh = A['B.fh'];
   const bFl = A['B.fl'], bRidge = A['B.ridge'];
+  // measured roofs: per-vertex edge heights + interior LiDAR points (whole-cell steps), decoded in order
+  const bTin = A['B.tin'], tEy = A['RT.ey'], tN = A['RT.n'], tP = A['RT.p'], [LGX, LGZ] = W.lg || [0, 0];
+  let cE = 0, cN = 0, cP = 0;
   const bInfo = [];
   for (let i = 0; i < BP.length; i++) {
     const rings = BP[i], outer = rings[0], n = outer.length / 2;
@@ -271,15 +275,31 @@ export function buildWorld(W, R, opts = {}) {
     const g = hs[Math.floor(hs.length * 0.3)];
     const wall = bWall[i] / 10, minh = bMin[i] / 10, shape = bShape[i];
     let rise = bRise[i] === 65535 ? -1 : bRise[i] / 10;
-    const y0 = minh > 0.5 ? g + minh : hs[0] - 0.8, y1 = g + wall;
+    let y0 = minh > 0.5 ? g + minh : hs[0] - 0.8, y1 = g + wall;
+    // measured roof (TIN): edge height at every outline vertex, plus interior points
+    let tin = null;
+    if (bTin && bTin[i]) {
+      const nv = rings.reduce((t, r) => t + r.length / 2, 0), ey = new Float32Array(nv);
+      let acc = 0;
+      for (let k = 0; k < nv; k++) { acc += tEy[cE++]; ey[k] = Math.max(acc / 10, g + 2.4); }
+      const ne = tN[cN++], ex = new Float32Array(ne * 3);
+      let pj = Math.floor(outer[1] - LGZ), pi = Math.floor(outer[0] - LGX), py = Math.round(acc0(tEy, cE - nv) );
+      for (let k = 0; k < ne; k++) {
+        pi += tP[cP]; pj += tP[cP + 1]; py += tP[cP + 2]; cP += 3;
+        ex[k * 3] = LGX + pi + 0.5; ex[k * 3 + 1] = py / 10; ex[k * 3 + 2] = LGZ + pj + 0.5;
+      }
+      tin = { ey, ex };
+      y1 = Math.max(...ey);
+    }
     const q = bRc[i], wc = pal[bWc[i]], rc = [((q >> 11) & 31) * 255 / 31 | 0, ((q >> 5) & 63) * 255 / 63 | 0, (q & 31) * 255 / 31 | 0], style = bWin[i], fl = bFl ? bFl[i] : 0;
     // counted storeys (OSM building:levels) set the window rows; otherwise a typical storey height does
     const fh = fl && style !== 5 ? Math.min(25, Math.max(2.4, (wall - minh) / fl)) : bFh[i] / 10;
     const nF = style === 5 ? 1 : fl || Math.max(0, Math.floor((wall - 0.4) / fh));
     bInfo.push({ g, top: y1, rings });
-    // walls
+    // walls (up to the measured roof edge when there is one, so gable ends come out as real gables)
+    let vk = 0;
     for (const r of rings) {
-      const m = r.length / 2;
+      const m = r.length / 2, base = vk; vk += m;
       for (let k = 0; k < m; k++) {
         const ax = r[k * 2], az = r[k * 2 + 1], bx = r[((k + 1) % m) * 2], bz = r[((k + 1) % m) * 2 + 1];
         const L = Math.hypot(bx - ax, bz - az);
@@ -288,14 +308,16 @@ export function buildWorld(W, R, opts = {}) {
         const win = [style, Math.round(fh * 10), nF, cols];
         const c = shade(wc, 0.97 + hash(i, k) * 0.06);
         const a0 = S.v(ax, y0, az, c, MAT.WALL, -off, y0 - g, win), a1 = S.v(bx, y0, bz, c, MAT.WALL, L - off, y0 - g, win);
-        const a2 = S.v(bx, y1, bz, c, MAT.WALL, L - off, y1 - g, win), a3 = S.v(ax, y1, az, c, MAT.WALL, -off, y1 - g, win);
+        const ta = tin ? tin.ey[base + k] : y1, tb = tin ? tin.ey[base + (k + 1) % m] : y1;
+        const a2 = S.v(bx, tb, bz, c, MAT.WALL, L - off, tb - g, win), a3 = S.v(ax, ta, az, c, MAT.WALL, -off, ta - g, win);
         S.i3(a0, a1, a2); S.i3(a0, a2, a3);
         if (minh < 2) col.segs.push(ax, az, bx, bz, 0.05);
       }
     }
     if (minh < 2) col.solids.push({ rings, x0: Math.min(...outer.filter((_, q) => !(q & 1))), x1: Math.max(...outer.filter((_, q) => !(q & 1))), z0: Math.min(...outer.filter((_, q) => q & 1)), z1: Math.max(...outer.filter((_, q) => q & 1)), top: y1 });
     // roof
-    roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0);
+    if (tin) tinRoof(S, rings, tin, shade(rc, 0.95 + hash(i, 3) * 0.1));
+    else roof(S, rings, shape, rise, y1, wc, rc, i, bRidge ? bRidge[i] : 0);
   }
   stats.buildings = BP.length;
 
@@ -502,6 +524,49 @@ export function buildWorld(W, R, opts = {}) {
   return {
     T, H, far: R.upload(far), ground: GL.map(t => t.upload(R)), static: ST.upload(R), inst, col, stats, bInfo, lampPos,
   };
+}
+
+// first edge height (dm) of a TIN building: the running sum restarts per building
+function acc0(ey, start) { return ey[start]; }
+
+// measured roof: Delaunay over outline vertices + interior LiDAR points, keeping triangles inside the footprint
+function tinRoof(S, rings, tin, col) {
+  const pts = [];
+  let k = 0;
+  for (const r of rings) for (let j = 0; j < r.length; j += 2) pts.push(r[j], tin.ey[k++], r[j + 1]);
+  for (let j = 0; j < tin.ex.length; j += 3) pts.push(tin.ex[j], tin.ex[j + 1], tin.ex[j + 2]);
+  const n = pts.length / 3, xy = new Float64Array(n * 2);
+  for (let j = 0; j < n; j++) { xy[j * 2] = pts[j * 3]; xy[j * 2 + 1] = pts[j * 3 + 2]; }
+  const T = new Delaunator(xy).triangles;
+  const inside = (x, z) => pipPoly(x, z, rings);
+  const keep = [];
+  for (let t = 0; t < T.length; t += 3) {
+    const a = T[t], b = T[t + 1], c = T[t + 2];
+    const ax = xy[a * 2], az = xy[a * 2 + 1], bx = xy[b * 2], bz = xy[b * 2 + 1], cx = xy[c * 2], cz = xy[c * 2 + 1];
+    if (!inside((ax + bx + cx) / 3, (az + bz + cz) / 3)) continue;
+    // drop slivers that cut across a notch in the outline
+    if (!inside((ax + bx) / 2 * 0.98 + (ax + bx + cx) / 3 * 0.02, (az + bz) / 2 * 0.98 + (az + bz + cz) / 3 * 0.02) ||
+        !inside((bx + cx) / 2 * 0.98 + (ax + bx + cx) / 3 * 0.02, (bz + cz) / 2 * 0.98 + (az + bz + cz) / 3 * 0.02) ||
+        !inside((cx + ax) / 2 * 0.98 + (ax + bx + cx) / 3 * 0.02, (cz + az) / 2 * 0.98 + (az + bz + cz) / 3 * 0.02)) continue;
+    keep.push(a, b, c);
+  }
+  // smooth vertex normals (area-weighted): LiDAR noise reads as gentle undulation instead of crumpled facets.
+  // The shader takes the normal's x/z from the uv slot on roof vertices.
+  const N = new Float32Array(n * 3);
+  for (let t = 0; t < keep.length; t += 3) {
+    const a = keep[t] * 3, b = keep[t + 1] * 3, c = keep[t + 2] * 3;
+    const ux = pts[b] - pts[a], uy = pts[b + 1] - pts[a + 1], uz = pts[b + 2] - pts[a + 2];
+    const vx = pts[c] - pts[a], vy = pts[c + 1] - pts[a + 1], vz = pts[c + 2] - pts[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    for (const q of [a, b, c]) { N[q] += nx; N[q + 1] += ny; N[q + 2] += nz; }
+  }
+  const base = S.n;
+  for (let j = 0; j < n; j++) {
+    const l = Math.hypot(N[j * 3], N[j * 3 + 1], N[j * 3 + 2]) || 1;
+    S.v(pts[j * 3], pts[j * 3 + 1], pts[j * 3 + 2], col, MAT.ROOF, N[j * 3] / l + 1e-4, N[j * 3 + 2] / l);
+  }
+  for (let t = 0; t < keep.length; t += 3) S.i3(base + keep[t], base + keep[t + 1], base + keep[t + 2]);
 }
 
 // ---------------------------------------------------------------- roofs

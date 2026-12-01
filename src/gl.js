@@ -183,6 +183,8 @@ float shadowAt(vec3 n){
 void main(){
   if (vPos.y < uClipY) discard;
   vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
+  // measured (TIN) roofs carry a smooth normal's x/z in the uv slot
+  if (vMat == 10 && dot(vUV, vUV) > 1e-8) n = normalize(vec3(vUV.x, sqrt(max(0.0, 1.0 - dot(vUV, vUV))), vUV.y));
   vec3 c = vCol.rgb;
   float dist = length(vRel);
   float near = 1.0 - smoothstep(14.0, 55.0, dist);   // fine detail fades out before it can shimmer

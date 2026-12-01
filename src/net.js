@@ -27,7 +27,7 @@ const wrapPi = a => a - TAU * Math.floor((a + Math.PI) / TAU);
 export function cleanName(s, fallback) {
   s = String(s == null ? '' : s)
     .replace(/<[^>]*>?/g, '')
-    .replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁯﻿<>&"'`\\]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff<>&"'`\\]/g, '')
     .replace(/\s+/g, ' ').trim();
   s = Array.from(s).slice(0, 20).join('').trim();
   return s || fallback || 'Visitor ' + String(1000 + Math.floor(Math.random() * 9000));
@@ -44,6 +44,110 @@ function safe(fn, ...args) {
   try { const p = fn && fn(...args); if (p && typeof p.catch === 'function') p.catch(noop); return p; } catch { return undefined; }
 }
 
+// --- Signalling -------------------------------------------------------------------------
+// Trystero's stock Nostr joinRoom hard-codes a 5.33 s announce interval, and a pending WebRTC
+// offer is destroyed 0.9 x that interval (4.8 s) after it is sent. The handshake needs ~15
+// main-thread turns per side (SHA/AES/Schnorr via crypto.subtle, set{Local,Remote}Description,
+// relay I/O, Trystero's 5 s ICE-gathering timer). When frames take seconds (software GL, weak
+// laptop, both peers busy) it cannot finish inside 4.8 s, so every offer is pruned and the pair
+// never connects. So we build the same Nostr strategy from Trystero's parts, but:
+//  - announce() returns a long interval (>= 45 s, more if the page is stalling), which Trystero
+//    uses as the pending-offer lifetime, so a slow handshake is allowed to finish;
+//  - we re-announce ourselves every 5.33 s so discovery stays as fast as stock Trystero
+//    (peers ignore announces from someone they already have a pending offer for).
+// The only cost: a handshake that genuinely fails is retried after ~45 s instead of ~5 s.
+const ANNOUNCE_EVERY_MS = 5333, OFFER_LIFE_MIN_MS = 45000, OFFER_LIFE_MAX_MS = 90000, STALL_FACTOR = 25;
+let stallMs = 0, stallAt = 0;
+function noteStall(ms) { // decaying peak of observed main-thread stalls (half-life 30 s)
+  const t = performance.now();
+  stallMs *= Math.pow(0.5, Math.max(0, t - stallAt) / 30000);
+  stallAt = t;
+  if (fin(ms) && ms > stallMs && ms < 8000) stallMs = ms; // > 8 s gaps are hidden tabs / sleep
+}
+const offerLifeMs = () => { noteStall(0); return clamp(Math.round(stallMs * STALL_FACTOR), OFFER_LIFE_MIN_MS, OFFER_LIFE_MAX_MS); };
+
+// Trystero 0.22 does non-trickle ICE: it sends pc.localDescription once gathering is 'complete'
+// or after a fixed 5 s timer. On a busy page the timer wins before a single candidate has been
+// delivered to the main thread, so offers/answers go out with zero candidates and ICE never
+// even starts (observed: "cands=0" on both sides). This subclass (passed as Trystero's
+// rtcPolyfill) makes setLocalDescription() resolve only once the description is worth sending:
+// gathering complete, or a server-reflexive/relay candidate + a short grace, or any candidate
+// after 2.5 s, capped at 40 s (we saw 25 s for the first host
+// candidate on a crawling page); it then reports gathering 'complete' so Trystero sends at once.
+// On a healthy page this is also faster than waiting for every STUN server to answer.
+function makeRTC(Base) {
+  return class extends Base {
+    constructor(cfg) {
+      super(cfg);
+      this.hsCands = 0; this.hsFarAt = 0; this.hsReady = false; this.hsWait = [];
+      const wake = () => this.hsCheck();
+      this.addEventListener('icecandidate', e => {
+        const c = e.candidate && e.candidate.candidate;
+        if (c) { this.hsCands++; if (!this.hsFarAt && !/ typ host/.test(c)) this.hsFarAt = performance.now(); }
+        wake();
+      });
+      this.addEventListener('icegatheringstatechange', wake);
+    }
+    get iceGatheringState() { return this.hsReady ? 'complete' : super.iceGatheringState; }
+    hsCheck() {
+      const t = performance.now(), base = super.iceGatheringState === 'complete' || this.signalingState === 'closed' ||
+        (this.hsFarAt && t - this.hsFarAt >= 250);
+      this.hsWait = this.hsWait.filter(w => {
+        const el = t - w.t0;
+        if (!(base || (this.hsCands && el >= 2500) || el >= 40000)) return true;
+        clearInterval(w.iv); w.done();
+        return false;
+      });
+    }
+    async setLocalDescription(d) {
+      if (d && d.type === 'rollback') return super.setLocalDescription(d);
+      this.hsReady = false;
+      await (d ? super.setLocalDescription(d) : super.setLocalDescription());
+      await new Promise(done => {
+        this.hsWait.push({ t0: performance.now(), done, iv: setInterval(() => this.hsCheck(), 250) });
+        this.hsCheck();
+      });
+      this.hsReady = true;
+    }
+  };
+}
+
+function nostrJoin(nostr, strategy, utils) {
+  const clients = {}, handlers = {}, topics = {};
+  const beats = new Map(); // relay client -> our own fast re-announce timer
+  const join = strategy({
+    init: config => config.relayUrls.map(url => {
+      const client = utils.makeSocket(url, data => {
+        try {
+          const [type, subId, ev] = JSON.parse(data);
+          if (type === 'EVENT' && ev && typeof ev.content === 'string' && handlers[subId]) handlers[subId](topics[subId], ev.content);
+        } catch { /* malformed relay frame */ }
+      });
+      clients[url] = client;
+      return client.ready;
+    }),
+    subscribe: (client, rootTopic, selfTopic, onMessage) => {
+      const ids = [utils.genId(64), utils.genId(64)];
+      const signal = async (peerTopic, sig) => client.send(await nostr.createEvent(peerTopic, sig));
+      ids.forEach((id, i) => {
+        handlers[id] = (topic, data) => { try { Promise.resolve(onMessage(topic, data, signal)).catch(noop); } catch { /* bad payload */ } };
+        client.send(nostr.subscribe(id, i ? selfTopic : rootTopic));
+        topics[id] = i ? selfTopic : rootTopic;
+      });
+      return () => ids.forEach(id => { client.send(JSON.stringify(['CLOSE', id])); delete handlers[id]; delete topics[id]; });
+    },
+    announce: async (client, rootTopic) => {
+      const send = async () => {
+        try { client.send(await nostr.createEvent(rootTopic, JSON.stringify({ peerId: utils.selfId }))); } catch { /* relay hiccup */ }
+      };
+      if (!beats.has(client)) beats.set(client, setInterval(send, ANNOUNCE_EVERY_MS));
+      await send();
+      return offerLifeMs();
+    },
+  });
+  return { join, clients, stop: () => { beats.forEach(clearInterval); beats.clear(); } };
+}
+
 export async function startNet(opts = {}) {
   const getLocal = typeof opts.getLocal === 'function' ? opts.getLocal : () => null;
   const onChange = typeof opts.onChange === 'function' ? opts.onChange : noop;
@@ -53,7 +157,7 @@ export async function startNet(opts = {}) {
   const state = new Map();   // id -> { snaps, name, look, heard, view } for peers heard from recently
   const joined = new Set();  // ids with an open data channel (Trystero onPeerJoin/onPeerLeave)
   let room = null, mod = null, stopped = false, sendPose = null, sendProf = null;
-  let lastTry = 0, lastSent = 0, lastCount = 0, last = null;
+  let lastTry = 0, lastSent = 0, lastCount = 0, last = null, lastFrame = 0, sig = null;
   const buf = new DataView(new ArrayBuffer(POSE_BYTES));
 
   const now = () => performance.now();
@@ -145,6 +249,8 @@ export async function startNet(opts = {}) {
     try {
       dt = fin(dt) ? clamp(dt, 0, 0.25) : 0;
       const t = now();
+      if (lastFrame) noteStall(t - lastFrame);
+      lastFrame = t;
       const me = readLocal();
       if (sendPose && me && joined.size > 0 && t - lastTry >= SEND_MS) {
         lastTry = t;
@@ -185,24 +291,28 @@ export async function startNet(opts = {}) {
       stopped = true;
       state.clear(); peers.clear(); joined.clear(); notify();
       if (room) safe(() => room.leave());
-      if (mod) safe(() => {
+      if (mod && sig) safe(() => {
+        sig.stop();
         mod.pauseRelayReconnection();
-        Object.values(mod.getRelaySockets()).forEach(s => { try { s.close(); } catch {} });
+        Object.values(sig.clients).forEach(c => { try { c.socket.close(); } catch {} });
       });
     },
   };
 
-  api.debug = () => ({ room: !!room, joined: joined.size, rtc: room ? Object.keys(room.getPeers()).length : 0, heard: api.count(), relays: mod ? Object.entries(mod.getRelaySockets()).map(([u, s]) => u.replace('wss://', '') + ':' + s.readyState).join(' ') : '' });
+  api.debug = () => ({ room: !!room, joined: joined.size, rtc: room ? Object.keys(room.getPeers()).length : 0, heard: api.count(), offerLifeMs: offerLifeMs(), relays: sig ? Object.entries(sig.clients).map(([u, c]) => u.replace('wss://', '') + ':' + c.socket.readyState).join(' ') : '' });
 
-  try {
-    if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined' || !globalThis.crypto || !crypto.subtle) return api;
-    let timer;
-    const load = import('trystero/nostr');
-    load.catch(noop);
-    mod = await Promise.race([load, new Promise(res => { timer = setTimeout(() => res(null), IMPORT_TIMEOUT_MS); })]);
-    clearTimeout(timer);
-    if (!mod || stopped) { mod = null; return api; }
-    room = mod.joinRoom({ appId: APP_ID, relayUrls: RELAYS }, ROOM_ID, noop);
+  const connect = async () => {
+    if (typeof RTCPeerConnection === 'undefined' || typeof WebSocket === 'undefined' || !globalThis.crypto || !crypto.subtle) return;
+    // strategy.js/utils.js are not in Trystero's package "exports"; import them by path (pinned 0.22.x).
+    const [nostr, strategy, utils] = await Promise.all([
+      import('trystero/nostr'),
+      import('../node_modules/trystero/src/strategy.js'),
+      import('../node_modules/trystero/src/utils.js'),
+    ]);
+    if (stopped) return;
+    mod = utils;
+    sig = nostrJoin(nostr, strategy.default, utils);
+    room = sig.join({ appId: APP_ID, relayUrls: RELAYS, rtcPolyfill: makeRTC(RTCPeerConnection) }, ROOM_ID, noop);
     const pose = room.makeAction('pose'), prof = room.makeAction('prof');
     pose[1](onPose); prof[1](onProf);
     sendPose = pose[0]; sendProf = prof[0];
@@ -217,8 +327,12 @@ export async function startNet(opts = {}) {
       } catch { /* ignore */ }
     });
     room.onPeerLeave(id => { try { joined.delete(id); drop(id); } catch { /* ignore */ } });
-  } catch {
-    room = null; sendPose = sendProf = null;
-  }
+  };
+  // Resolve once joined, or after IMPORT_TIMEOUT_MS with an (empty) working object; a slow chunk
+  // load (busy page, bad network) still joins in the background when it lands, unless stop()ped.
+  const ready = connect().catch(() => { room = null; sendPose = sendProf = null; });
+  let timer;
+  await Promise.race([ready, new Promise(res => { timer = setTimeout(res, IMPORT_TIMEOUT_MS); })]);
+  clearTimeout(timer);
   return api;
 }
