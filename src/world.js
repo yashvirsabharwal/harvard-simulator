@@ -304,7 +304,7 @@ export function buildWorld(W, R, opts = {}) {
     const lmName = bName[i] >= 0 ? W.names[bName[i]] : null, mod = lmName ? LANDMARKS[lmName] : null;
     if (mod) {
       const ctx = landmarkCtx(S, { name: lmName, rings, g, y0, wall, top: bTop ? bTop[i] / 10 : wall + Math.max(rise, 0), rise: Math.max(rise, 0),
-        shape, wc, rc, trim: bTrim ? pal[bTrim[i]] : wc, style, fh, nF, H, W });
+        shape, wc, rc, trim: bTrim ? pal[bTrim[i]] : wc, style, fh, nF, H, W, col });
       let ok = true;
       try { mod.build(ctx); } catch (e) { ok = false; console.warn('landmark', lmName, e); }
       if (ok) {
@@ -380,6 +380,11 @@ export function buildWorld(W, R, opts = {}) {
     for (let j = 1; j < p.length / 2; j++) col.segs.push(p[j * 2 - 2], p[j * 2 - 1], p[j * 2], p[j * 2 + 1], k === 3 ? 0.45 : 0.2);
   }
 
+  // kerbs: 15 cm granite edges on the surveyed kerb lines
+  if (A['KB.c']) {
+    const kc = hex('#b3aea4');
+    for (const p of lines(W, 'KB')) { S = ST.at(p[0], p[1]); wallStrip(S, p, 0.15, H, kc, 0, 0.14, -0.02); }
+  }
   // benches
   for (const p of lines(W, 'BN')) {
     S = ST.at(p[0], p[1]);
@@ -559,6 +564,15 @@ function landmarkCtx(S, d) {
   const P = (u, v, y = 0) => [o.cx + o.ux * u - o.uz * v, y, o.cz + o.uz * u + o.ux * v];
   const ctx = {
     ...d, S, MAT, hex, shade, obb: o, P, SP,
+    eave: d.wall, yEave: d.g + d.wall,   // measured eave height (above g) / absolute — `wall` below is the drawing helper
+    // walkable steps/ramps: quad = 4 [x,z] corners; height runs from y0 at distance d0 to y1 at d1 along unit (sx, sz)
+    // measured from (ox, oz) — the same record the generic Widener steps use. Or pass {pts:[[d,y],…]} for a profile.
+    addStairs(quad, top, ramp) {
+      const r = new Float32Array(quad.flat());
+      if (ramp && ramp.pts) d.col.stairs.push({ r, top, profile: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, pts: ramp.pts } });
+      else if (ramp) d.col.stairs.push({ r, top, ramp: { x: ramp.ox, z: ramp.oz, s: ramp.sx, c: ramp.sz, d0: ramp.d0, d1: ramp.d1, y0: ramp.y0, y1: ramp.y1 } });
+      else d.col.stairs.push({ r, top });
+    },
     // a wall quad from (ax,az) to (bx,bz), yb..yt, with procedural windows (style 0 none, 1 sash, 2 modern, 3 house,
     // 4 shop, 5 tall church, 6 round-arched, 7 gothic, 8/9 sash with green/black shutters). Window rows are measured
     // from `base` (default ground) every `fh` metres, `floors` rows; columns are spaced SP[style] metres and centred.

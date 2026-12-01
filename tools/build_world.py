@@ -354,7 +354,7 @@ dtm = gmin[ii, jj]
 wmask = wat > 0
 WATER_Z = float(np.median(top[wmask & np.isfinite(top)])) if wmask.any() else float(np.percentile(dtm, 1))
 log(f'water level {WATER_Z:.2f} m')
-dtm = ndimage.gaussian_filter(dtm, 1.2)
+dtm = ndimage.gaussian_filter(dtm, 0.7)          # light: keep embankments, plazas and kerb-line steps
 
 
 def cell(x, z):
@@ -1036,6 +1036,18 @@ for f in cgis('TRAFFIC_PavementMarkings'):
             markings.append((k, simplify(l, 0.05)))
 log(f'{len(markings)} pavement markings')
 
+# ================================================================ kerbs (City of Cambridge) — granite edges along the roads
+kerbs = []
+for f in cgis('BASEMAP_Curbs'):
+    if f['properties'].get('GRADE') == 'Above-Grade':
+        continue
+    for l in gj_lines(f['geometry']):
+        for l in clip_line(l, CLIP, 2):
+            l = simplify(l, 0.08)
+            if sum(math.hypot(l[k][0] - l[k - 1][0], l[k][1] - l[k - 1][1]) for k in range(1, len(l))) > 1.0:
+                kerbs.append(l)
+log(f'{len(kerbs)} kerb lines')
+
 # ================================================================ stairs (City of Cambridge) — low slabs
 stairs = []
 for f in cgis('BASEMAP_Stairs'):
@@ -1473,14 +1485,14 @@ for name, how in PLACES:
     places.append([label, round(sx, 1), round(sz, 1), round(pt[0], 1), round(pt[1], 1)])
 
 # ================================================================ terrain grid for the client (4 m)
-TD = 4.0
+TD = 2.0
 tx0, tz0 = math.floor(X0 / TD) * TD - TD, math.floor(Z0 / TD) * TD - TD
 tnx, tnz = int(math.ceil((X1 - tx0) / TD)) + 2, int(math.ceil((Z1 - tz0) / TD)) + 2
 xs = tx0 + np.arange(tnx) * TD
 zs = tz0 + np.arange(tnz) * TD
 ii = np.clip(np.floor(xs - GX0).astype(int), 0, GNX - 1)
 jj = np.clip(np.floor(zs - GZ0).astype(int), 0, GNZ - 1)
-dtm_s = ndimage.gaussian_filter(dtm, 1.5)
+dtm_s = ndimage.gaussian_filter(dtm, 0.6)
 ter = dtm_s[np.ix_(jj, ii)] - DATUM
 # ground colour from the leaf-off photo on the 8 m base-mesh grid, with roofs masked out (filled from nearby ground)
 if ORTHO is not None:
@@ -1663,6 +1675,7 @@ put_lines('F', [l for _, _, l in fences])
 put('F.k', np.array([k for k, _, _ in fences], np.uint8))
 put('F.h', np.array([min(255, dmv(h)) for _, h, _ in fences], np.uint8))
 put_lines('BN', benches)
+put_lines('KB', kerbs)
 
 trees.sort(key=lambda t: (int(t[1] // 64), int(t[0] // 64)))
 put('T.x', np.array([dmv(t[0]) for t in trees], np.int16))

@@ -26,7 +26,7 @@ Many helpers take building-local (u, v).
 | `name` | OSM name |
 | `rings` | footprint: array of Float32Array rings `[x,z,x,z,…]` (outer first, then courtyards) |
 | `g` | ground reference height (m) under the building; `y0` the wall base (a bit below ground) |
-| `wall` | measured eave height **above g** (LiDAR) — the main roof line is at `g + wall` |
+| `eave` | measured eave height **above g** (LiDAR) — the main roof line is at `yEave = g + eave` (`ctx.wall` is the wall-drawing helper) |
 | `rise` | measured roof rise above the eave (0 for flat) |
 | `top` | tallest LiDAR point above g (towers, cupolas, chimneys) |
 | `shape` | OSM/LiDAR roof shape code (0 flat, 1 gable, 2 hip, 3 pyramid, 4 dome, 5 mansard/complex) |
@@ -48,6 +48,8 @@ Many helpers take building-local (u, v).
 - Raw: `ctx.S` is the vertex builder (`S.quad(a,b,c,d,col,mat)`, `S.tri`, `S.box(x,z,yb,yt,hx,hz,yaw,col)`,
   `S.cyl(x,z,yb,yt,r0,r1,n,col)`, `S.blob(x,y,z,rx,ry,rz,col,mat,seg,ring,half)`) in world coordinates.
 - `ctx.hex('#rrggbb')`, `ctx.shade(col, k)`, `ctx.MAT` (PLAIN, WALL, ROOF, GLASS, LAMP …), `ctx.H(x, z)` terrain height.
+- `ctx.addStairs([[x,z]×4], topY, {ox, oz, sx, sz, pts:[[d, y], …]})` makes steps/ramps walkable (height follows the
+  profile `pts` by distance d along unit vector (sx, sz) from (ox, oz)); omit the ramp for a flat platform at `topY`.
 - Set `ctx.collisionTop = y` if the walkable roof/collision top differs from the eave.
 
 ## Rules
