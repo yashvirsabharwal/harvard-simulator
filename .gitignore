@@ -6,3 +6,4 @@ dist-dev/
 tests/dist/
 media/frames/
 media/
+empty.mjs
