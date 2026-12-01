@@ -54,6 +54,17 @@ async function main() {
       } catch (e) { console.warn('facade photos unavailable', e); }
     })();
   }
+  // scanned CC0 materials (grass, asphalt, concrete, brick, slate…); the drawn-in-shader patterns until they arrive
+  (async () => {
+    try {
+      const v = globalThis.__dataV || 1, meta = await (await fetch(`tex/mat/manifest.json?v=${v}`)).json();
+      const small = matchMedia('(pointer: coarse)').matches, AS = small ? meta.albedo / 2 : meta.albedo, NS = small ? meta.normal / 2 : meta.normal;
+      const load = (f, S) => fetch(`tex/mat/${f}?v=${v}`).then(r => r.blob()).then(b => createImageBitmap(b, { resizeWidth: S, resizeHeight: S, resizeQuality: 'high', colorSpaceConversion: 'none' }));
+      const [alb, nor] = await Promise.all([Promise.all(meta.layers.map((_, k) => load(`a${k}.webp`, AS))), Promise.all(meta.layers.map((_, k) => load(`n${k}.webp`, NS)))]);
+      R.setMaterials(meta, alb, nor, AS, NS);
+      for (const im of [...alb, ...nor]) im.close && im.close();
+    } catch (e) { console.warn('material textures unavailable', e); }
+  })();
   // sky view factor (ambient occlusion), row-delta coded mod 256
   if (W.A.ao && W.ao) {
     const { nx, nz, d } = W.ao, src = W.A.ao, ao = new Uint8Array(nx * nz);

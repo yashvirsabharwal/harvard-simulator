@@ -1,0 +1,138 @@
+{
+ "layers": [
+  {
+   "name": "lawn",
+   "size": 2.2,
+   "mean": [
+    93.6,
+    127.2,
+    38.2
+   ]
+  },
+  {
+   "name": "lawn_deep",
+   "size": 2.2,
+   "mean": [
+    67.5,
+    90.3,
+    39.4
+   ]
+  },
+  {
+   "name": "asphalt",
+   "size": 3.0,
+   "mean": [
+    88.9,
+    88.4,
+    84.6
+   ]
+  },
+  {
+   "name": "concrete_slabs",
+   "size": 1.8,
+   "mean": [
+    127.4,
+    117.4,
+    102.8
+   ]
+  },
+  {
+   "name": "brick_pavers",
+   "size": 1.8,
+   "mean": [
+    115.3,
+    63.5,
+    50.3
+   ]
+  },
+  {
+   "name": "granite_plaza",
+   "size": 2.0,
+   "mean": [
+    112.0,
+    100.2,
+    85.5
+   ]
+  },
+  {
+   "name": "dirt",
+   "size": 2.0,
+   "mean": [
+    180.5,
+    137.7,
+    97.8
+   ]
+  },
+  {
+   "name": "gravel",
+   "size": 2.0,
+   "mean": [
+    160.5,
+    133.7,
+    101.0
+   ]
+  },
+  {
+   "name": "brick_wall",
+   "size": 1.4,
+   "mean": [
+    142.7,
+    103.0,
+    79.5
+   ]
+  },
+  {
+   "name": "stone_wall",
+   "size": 2.7,
+   "mean": [
+    137.6,
+    128.7,
+    109.8
+   ]
+  },
+  {
+   "name": "slate",
+   "size": 3.0,
+   "mean": [
+    143.7,
+    133.3,
+    117.1
+   ]
+  },
+  {
+   "name": "clay_tile",
+   "size": 4.0,
+   "mean": [
+    88.4,
+    51.0,
+    27.2
+   ]
+  },
+  {
+   "name": "flat_roof",
+   "size": 2.5,
+   "mean": [
+    111.9,
+    105.9,
+    101.6
+   ]
+  }
+ ],
+ "albedo": 1024,
+ "normal": 512,
+ "credits": [
+  "lawn: Grass006 \u2014 ambientCG (CC0)",
+  "lawn_deep: Grass001 \u2014 ambientCG (CC0)",
+  "asphalt: asphalt_02 \u2014 Poly Haven (CC0)",
+  "concrete_slabs: concrete_pavement \u2014 Poly Haven (CC0)",
+  "brick_pavers: red_brick_pavers \u2014 Poly Haven (CC0)",
+  "granite_plaza: granite_tile_04 \u2014 Poly Haven (CC0)",
+  "dirt: dirt_floor \u2014 Poly Haven (CC0)",
+  "gravel: gravel_floor \u2014 Poly Haven (CC0)",
+  "brick_wall: red_brick \u2014 Poly Haven (CC0)",
+  "stone_wall: concrete_wall_007 \u2014 Poly Haven (CC0)",
+  "slate: roof_slates_02 \u2014 Poly Haven (CC0)",
+  "clay_tile: clay_roof_tiles \u2014 Poly Haven (CC0)",
+  "flat_roof: gravel_floor_03 \u2014 Poly Haven (CC0)"
+ ]
+}

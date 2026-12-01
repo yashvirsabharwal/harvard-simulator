@@ -231,20 +231,20 @@ export function buildWorld(W, R, opts = {}) {
       const ni = Math.min(CH, nx - 1 - ci) + 1, nj = Math.min(CH, nz - 1 - cj) + 1;
       for (let j = 0; j < nj; j++) for (let i = 0; i < ni; i++) {
         const gi = ci + i, gj = cj + j, k = gj * nx + gi;
-        B.v(T.x0 + gi * st * T.d, T.h[(gj * st) * T.nx + gi * st], T.z0 + gj * st * T.d, [colAt[k * 3], colAt[k * 3 + 1], colAt[k * 3 + 2]], MAT.GRASS);
+        B.v(T.x0 + gi * st * T.d, T.h[(gj * st) * T.nx + gi * st], T.z0 + gj * st * T.d, [colAt[k * 3], colAt[k * 3 + 1], colAt[k * 3 + 2]], MAT.GROUND);
       }
       for (let j = 0; j < nj - 1; j++) for (let i = 0; i < ni - 1; i++) { const a = base + j * ni + i; B.i3(a, a + 1, a + ni + 1); B.i3(a, a + ni + 1, a + ni); }
     }
   }
   const AP = polys(W, 'A'), AK = A['A.k'], gc = W.gc.map(hex), waterK = W.gk.indexOf('water');
-  const GMAT = { grass: MAT.GRASS, garden: MAT.GRASS, wood: MAT.GRASS, pitch: MAT.GRASS, island: MAT.GRASS, flowerbed: MAT.GRASS, construction: MAT.GRASS,
+  const GMAT = { grass: MAT.GRASS, garden: MAT.GRASS, wood: MAT.GRASS, pitch: MAT.GRASS, island: MAT.GRASS, flowerbed: MAT.DIRT, construction: MAT.DIRT,
     parking: MAT.ASPHALT, sw_asphalt: MAT.ASPHALT, court: MAT.ASPHALT, sw_brick: MAT.PAVERS, sw_concrete: MAT.CONCRETE, plaza: MAT.CONCRETE, path: MAT.CONCRETE };
   const water = [];
   for (let i = 0; i < AP.length; i++) {
     const k = AK[i], r0 = AP[i][0], L = k < W.afterRoads ? GL[1] : GL[3];
     const B = L.at(r0[0], r0[1]);
     if (k === waterK) { water.push(AP[i]); drape(B, AP[i], () => W.water, gc[k], MAT.WATER, 0, 1e6); }
-    else drape(B, AP[i], H, shade(gc[k], 0.95 + hash(i, 7) * 0.1), GMAT[W.gk[k]] || 0);
+    else drape(B, AP[i], H, shade(gc[k], 0.95 + hash(i, 7) * 0.1), GMAT[W.gk[k]] || MAT.GROUND);
   }
   const RL = lines(W, 'R'), RW = A['R.w'], RC = A['R.col'];
   const roadMat = c => { const k = (c[0] << 16) | (c[1] << 8) | c[2];
@@ -252,7 +252,7 @@ export function buildWorld(W, R, opts = {}) {
   for (let i = 0; i < RL.length; i++) ribbon(GL[2].at(RL[i][0], RL[i][1]), RL[i], RW[i] / 10, H, pal[RC[i]], roadMat(pal[RC[i]]));
   const ML = lines(W, 'M'), MK = A['M.k'];
   const MW = [0.15, 0.3, 0.45, 0.15, 0.12], MC = [hex('#e9e7e0'), hex('#eeece6'), hex('#eeece6'), hex('#e9e7e0'), hex('#dcdad3')];
-  for (let i = 0; i < ML.length; i++) ribbon(GL[4].at(ML[i][0], ML[i][1]), ML[i], MW[MK[i]], H, MC[MK[i]], 0, 20);
+  for (let i = 0; i < ML.length; i++) ribbon(GL[4].at(ML[i][0], ML[i][1]), ML[i], MW[MK[i]], H, MC[MK[i]], MAT.MARK, 20);
   stats.ground = GL.reduce((n, t) => n + t.n, 0);
 
   // ---------------- 3D static meshes

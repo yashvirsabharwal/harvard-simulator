@@ -48,7 +48,7 @@ export const M4 = {
 // ---------------------------------------------------------------- vertex builder
 // layout (28 bytes): pos f32x3 | colour u8x4 (rgb + material) | uv f32x2 | win u8x4 (style, floor dm, floors, cols)
 export const STRIDE = 28;
-export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8, POOL: 9, ROOF: 10, GRASS: 11, ASPHALT: 12, PAVERS: 13, CONCRETE: 14, PHOTO: 15 };
+export const MAT = { PLAIN: 0, WALL: 1, LEAF: 2, LAMP: 3, WATER: 4, GLASS: 5, BARE: 6, SNOWY: 7, RAIL: 8, POOL: 9, ROOF: 10, GRASS: 11, ASPHALT: 12, PAVERS: 13, CONCRETE: 14, PHOTO: 15, GROUND: 16, MARK: 17, DIRT: 18 };
 
 export class Builder {
   constructor(cap = 1 << 14) {
@@ -166,6 +166,8 @@ uniform highp sampler2DArray uOrtho; uniform vec4 uOG; uniform vec2 uON; uniform
 uniform sampler2D uAO; uniform vec4 uAOG;
 // rectified facade photos: one layer per photographed wall; uFL[layer] = (width m, height m, tiles?, fallback window style)
 uniform highp sampler2DArray uFacade; uniform vec4 uFL[64];
+// scanned CC0 materials (albedo + GL normal), uLM[layer] = (mean rgb 0..1, tile size m)
+uniform highp sampler2DArray uMatA; uniform highp sampler2DArray uMatN; uniform vec4 uLM[16]; uniform float uMatOn;
 out vec4 o;
 float h21(vec2 p){ p = fract(p*vec2(123.34,456.21)); p += dot(p,p+45.32); return fract(p.x*p.y); }
 float h31(vec3 p){ p = fract(p*vec3(.1031,.1030,.0973)); p += dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
@@ -179,6 +181,22 @@ vec4 orthoAt(vec2 xz){       // rgb + availability
   float k = (uOG.z + 2.0 * uOG.w);
   vec2 uv = ((g - t) * uOG.z + uOG.w) / k, dx = dFdx(xz) / k, dy = dFdy(xz) / k;
   return vec4(textureGrad(uOrtho, vec3(uv, t.y * uON.x + t.x), dx, dy).rgb, uOrthoOn);
+}
+// two rotated scales blended by noise, so a 2 m scan never shows a grid across a 100 m lawn
+vec3 matA(int L, vec2 p, out vec2 uv){
+  float sz = uLM[L].w; uv = p / sz;
+  vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * p / (sz * 2.3) + 0.37;
+  vec3 a = texture(uMatA, vec3(uv, float(L))).rgb, b = texture(uMatA, vec3(uv2, float(L))).rgb;
+  return mix(a, b, 0.5 * smoothstep(0.25, 0.75, vn(p * 0.35 / sz)));
+}
+vec3 matN(int L, vec2 uv){ return texture(uMatN, vec3(uv, float(L))).xyz * 2.0 - 1.0; }
+// tangent frame from screen-space derivatives of the sampling uv (works on any surface, nothing stored)
+vec3 bump(vec3 N, vec2 uv, vec3 tn, float k){
+  vec3 dp1 = dFdx(vPos), dp2 = dFdy(vPos); vec2 du1 = dFdx(uv), du2 = dFdy(uv);
+  vec3 p2 = cross(dp2, N), p1 = cross(N, dp1);
+  vec3 T = p2 * du1.x + p1 * du2.x, B = p2 * du1.y + p1 * du2.y;
+  float im = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+  return normalize(T * im * tn.x * k - B * im * tn.y * k + N * tn.z);
 }
 float aoAt(vec2 xz){
   if (uAOG.z <= 0.0) return 1.0;
@@ -243,6 +261,14 @@ void main(){
   if (m == 6) { // bare winter crown: a twiggy dither
     if (h31(floor(vPos*7.0)) < 0.8) discard;
   }
+  bool matW = uMatOn > 0.0 && m == 1;
+  if (matW) {   // scanned brick or stone as detail on the building's measured colour
+    int L = (c.r > c.g * 1.18 && c.r > c.b * 1.22) ? 8 : 9;
+    vec2 uv = vUV / uLM[L].w;
+    vec3 t = texture(uMatA, vec3(uv, float(L))).rgb;
+    c *= mix(vec3(1.0), t / max(uLM[L].rgb, vec3(0.05)), 0.25 + 0.75 * near);
+    n = bump(n, uv, matN(L, uv), 0.9 * near);
+  }
   if (m == 1 && win.x > 0.5) {
     int st = int(win.x+0.5);
     float fh = win.y/10.0, nf = win.z, nc = win.w;
@@ -255,7 +281,7 @@ void main(){
     float base = c.r+c.g+c.b;
     bool brick = c.r > c.g * 1.18 && c.r > c.b * 1.22;
     if (st==3) c *= 0.93 + 0.07*step(0.5, fract(v/0.22));
-    else if (brick) {
+    else if (brick && !matW) {
       // running-bond brick: 20 x 7.5 cm courses with light mortar, each brick slightly different
       float row = floor(v / 0.0755), off = mod(row, 2.0) * 0.1;
       vec2 bf = vec2(fract((u + off) / 0.2), fract(v / 0.0755));
@@ -263,7 +289,7 @@ void main(){
       vec3 bc = c * (0.86 + 0.26 * h21(vec2(floor((u + off) / 0.2), row)));
       vec3 mc = mix(c, vec3(0.80, 0.77, 0.71), 0.62);
       c = mix(c * (0.97 + 0.06 * vn(vec2(u, v) * 0.7)), mix(bc, mc, mortar), near);
-    } else c *= (0.95 + 0.05 * vn(vec2(u, v) * 1.3)) * (1.0 - 0.05 * near * step(0.985, fract(v / 1.5)));   // stone/concrete: panel joints
+    } else if (!matW) c *= (0.95 + 0.05 * vn(vec2(u, v) * 1.3)) * (1.0 - 0.05 * near * step(0.985, fract(v / 1.5)));   // stone/concrete: panel joints
     if (col >= 0.0 && col < nc && fl < nf) {
       float ww = st==2 ? 0.46 : (st==3 ? 0.17 : (st==5 ? 0.16 : (st>=6 ? 0.18 : 0.2)));
       float y0 = st==2 ? 0.30 : (st==5 ? 0.12 : 0.24), y1 = st==2 ? 0.92 : (st==5 ? 0.86 : (st>=6 ? 0.86 : 0.80));
@@ -292,9 +318,11 @@ void main(){
       if (st==1 && brick && dx < ww + 0.06 && ((fy > y1 + frame*1.6 && fy < y1 + frame*1.6 + 0.05) || (fy < y0 - frame*1.6 && fy > y0 - frame*1.6 - 0.035))) c = vec3(0.84, 0.81, 0.74);
       if (inX*inY > 0.5) {
         float mull = (st==1||st==3) ? step(abs(fx-0.5),0.012)+step(abs(fy-(y0+y1)*0.5),0.018) : step(abs(fx-0.5)*sp, 0.03);
-        vec3 glass = mix(vec3(0.10,0.12,0.15), uSky*0.45, 0.18+0.3*n.y);
         float rnd = h21(vec2(col, fl) + floor(vPos.xz/53.0));
-        glass += vec3(0.05)*rnd;
+        // glass: a dim interior (some panes show curtains or blinds) plus the sky reflected more at grazing angles
+        float fres = pow(1.0 - abs(dot(n, normalize(-vRel))), 4.0);
+        vec3 inside = mix(vec3(0.07, 0.075, 0.08), vec3(0.42, 0.38, 0.32), step(0.72, rnd) * smoothstep(0.55, 0.85, fy));
+        vec3 glass = mix(inside, uSky * 0.95 + vec3(0.04), 0.22 + 0.6 * fres);
         c = mix(glass, trim, min(mull,1.0));
         spec = 0.25;
         float lit = step(0.52, rnd);
@@ -304,7 +332,22 @@ void main(){
     // darken the base of walls: cheap contact shading
     c *= mix(0.72, 1.0, smoothstep(0.0, 2.2, v));
   }
-  if (m == 10) {   // roofs: slate courses on slopes, gravel on flat roofs
+  if (m == 10 && uMatOn > 0.0) {   // roofs: scanned slate / clay tile on slopes, gravel membrane on flat roofs; colour from the aerial photo
+    vec4 ph = orthoAt(vPos.xz);
+    vec3 base = ph.a > 0.0 && n.y > 0.25 ? mix(c, ph.rgb * 1.05, 0.7) : c;
+    if (n.y < 0.97) {
+      vec2 tg = normalize(vec2(-n.z, n.x) + 1e-5);
+      float sl = max(sqrt(max(1.0 - n.y * n.y, 0.0)), 0.2);
+      int L = (c.r > c.g * 1.35 && c.r > c.b * 1.6) ? 11 : 10;
+      vec2 uv = vec2(dot(vPos.xz, tg), -vPos.y / sl) / uLM[L].w;
+      vec3 t = texture(uMatA, vec3(uv, float(L))).rgb;
+      c = base * mix(vec3(1.0), t / max(uLM[L].rgb, vec3(0.05)), 0.3 + 0.7 * near);
+      n = bump(n, uv, matN(L, uv), 0.8 * near);
+    } else {
+      vec2 uv; vec3 t = matA(12, vPos.xz, uv);
+      c = base * mix(vec3(1.0), t / max(uLM[12].rgb, vec3(0.05)), 0.3 + 0.6 * near);
+    }
+  } else if (m == 10) {   // (before the scans load) slate courses on slopes, gravel on flat roofs
     if (n.y < 0.97) {
       vec2 tg = normalize(vec2(-n.z, n.x) + 1e-5);
       float r = vPos.y / 0.2, row = floor(r);
@@ -313,8 +356,42 @@ void main(){
       c *= mix(1.0, (0.86 + 0.2 * h21(vec2(col, row))) * (1.0 - 0.22 * edge), near * 0.9 + 0.1);
     } else c *= 0.93 + 0.1 * vn(vPos.xz * 2.0) * (0.4 + 0.6 * near);
   }
+  if (uMatOn > 0.0 && uGroundPass > 0.5 && m != 4 && m != 9) {
+    // ground from scans: lawns are the scan's own colour, shaded by the aerial photo's large-scale light and dark;
+    // hard surfaces take the aerial photo's colour (stains, patches, real paint) with the scan's detail and relief on top
+    vec4 ph = orthoAt(vPos.xz);
+    vec3 pc = ph.a > 0.0 ? ph.rgb : c;
+    vec2 p = vPos.xz, uv;
+    float mx = max(pc.r, max(pc.g, pc.b)), sat = (mx - min(pc.r, min(pc.g, pc.b))) / max(mx, 0.02);
+    // a lawn colour: two mown grasses in patches, light/dark from the photo (worn lines, shade)
+    vec2 uvA, uvB;
+    vec3 ga = matA(0, p, uvA), gb = matA(1, p, uvB);
+    vec3 lawn = mix(ga, gb, smoothstep(0.45, 0.95, vn(p * 0.045) * 0.7 + vn(p * 0.011) * 0.6));
+    lawn *= ph.a > 0.0 ? clamp(1.0 + 0.9 * (lum(pc) - 0.3), 0.84, 1.14) : 1.0;
+    lawn = mix(vec3(lum(lawn)), lawn, 0.82) * vec3(1.13, 1.12, 1.05);     // sunlit summer lawn, not neon
+    vec3 tn = matN(0, uvA);
+    int L = -1; float wHard = 0.0;
+    if (m == 11) { c = lawn; }
+    else if (m == 18) { L = 6; }
+    else if (m == 12) L = 2;
+    else if (m == 13) L = 4;
+    else if (m == 14) L = (sat < 0.12 && lum(pc) > 0.42) ? 3 : 5;
+    else if (m == 17) { c *= 0.97 + 0.06 * vn(p * 3.0); }      // road paint stays paint
+    else {   // unmapped ground (yards, lots, verges): lawn where the photo shows soil or dormant grass, hard surface where it is grey
+      float veg = smoothstep(0.1, 0.2, sat) * step(pc.b, pc.g + 0.03);
+      L = lum(pc) < 0.33 ? 2 : 7; wHard = 1.0 - veg;
+      if (veg > 0.999) { c = lawn; L = -1; }
+    }
+    if (L >= 0) {
+      vec3 t = matA(L, p, uv);
+      vec3 hard = pc * mix(vec3(1.0), t / max(uLM[L].rgb, vec3(0.05)), 0.35 + 0.65 * near);
+      if (m == 16) { c = mix(lawn, hard, wHard); tn = mix(tn, matN(L, uv), wHard); uvA = mix(uvA, uv, wHard); }
+      else { c = hard; tn = matN(L, uv); uvA = uv; }
+    }
+    if (m != 17) n = bump(n, uvA, tn, 0.85 * near);
+  } else
   // the 2025 aerial photo: real pavement, markings, stains and roofs; on grass only its light/dark pattern (it was flown in early spring)
-  if (uOrthoOn > 0.0 && (uGroundPass > 0.5 || m == 10)) {
+  if (uOrthoOn > 0.0 && (uGroundPass > 0.5 || (m == 10 && uMatOn <= 0.0))) {
     vec4 ph = orthoAt(vPos.xz);
     if (ph.a > 0.0) {
       vec3 pc = ph.rgb;
@@ -323,19 +400,19 @@ void main(){
       else if (m != 4 && m != 9) c = mix(c, pc * 1.04, 0.82 * ph.a);
     }
   }
-  if (m == 11) {   // grass and open ground: large mottling + fine blades up close
+  if (uMatOn <= 0.0 && m == 11) {   // grass and open ground: large mottling + fine blades up close
     c *= 0.88 + 0.2 * vn(vPos.xz * 0.15) + 0.08 * (vn(vPos.xz * 3.0) - 0.5) * near;
   }
-  if (m == 12) {   // asphalt: aggregate speckle, patches
+  if (uMatOn <= 0.0 && m == 12) {   // asphalt: aggregate speckle, patches
     c *= 0.93 + 0.1 * vn(vPos.xz * 0.3) + 0.1 * (h21(floor(vPos.xz * 12.0)) - 0.5) * near;
   }
-  if (m == 13) {   // brick pavers (Harvard Square sidewalks): herringbone-ish running bond
+  if (uMatOn <= 0.0 && m == 13) {   // brick pavers (Harvard Square sidewalks): herringbone-ish running bond
     float row = floor(vPos.z / 0.1), off = mod(row, 2.0) * 0.1;
     vec2 bf = vec2(fract((vPos.x + off) / 0.2), fract(vPos.z / 0.1));
     float j = max(1.0 - step(0.06, bf.x), 1.0 - step(0.1, bf.y));
     c = mix(c, mix(c * (0.85 + 0.25 * h21(vec2(floor((vPos.x + off) / 0.2), row))), c * 0.72, j), near);
   }
-  if (m == 14) {   // concrete slabs
+  if (uMatOn <= 0.0 && m == 14) {   // concrete slabs
     c *= 0.95 + 0.07 * h21(floor(vPos.xz / 1.5)) + 0.05 * (vn(vPos.xz * 4.0) - 0.5) * near;
   }
   if (m == 4) { // water: wind ripples bend the normal; fresnel mixes in the sky; the sun glints
@@ -468,6 +545,9 @@ export function createRenderer(canvas) {
   let facTex = gl.createTexture(); const FL = new Float32Array(64 * 4);
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, facTex);
   gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 255]));
+  // scanned material arrays (units 4 albedo, 5 normal) and their per-layer info
+  let matA = gl.createTexture(), matN = gl.createTexture(); const LM = new Float32Array(16 * 4); let matOn = 0;
+  for (const t of [matA, matN]) { gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 255, 255])); }
   // ambient-occlusion grid (unit 2)
   const aoTex = gl.createTexture(); let AOG = new Float32Array([0, 0, 0, 0]);
   gl.bindTexture(gl.TEXTURE_2D, aoTex);
@@ -521,6 +601,7 @@ export function createRenderer(canvas) {
     if (env.shadow) { gl.uniformMatrix4fv(u.uShadowVP, false, env.shadow.VP); gl.uniform3fv(u.uShadowEye, env.shadow.eye); }
     gl.uniform1i(u.uShadow, 0);
     if (u.uAO) { gl.uniform1i(u.uAO, 2); gl.uniform4fv(u.uAOG, AOG); }
+    if (u.uMatA) { gl.uniform1i(u.uMatA, 4); gl.uniform1i(u.uMatN, 5); gl.uniform4fv(u['uLM[0]'] || u.uLM, LM); gl.uniform1f(u.uMatOn, matOn); }
     if (u.uFacade) { gl.uniform1i(u.uFacade, 3); gl.uniform4fv(u['uFL[0]'] || u.uFL, FL); }
     if (u.uOrtho) { gl.uniform1i(u.uOrtho, 1); gl.uniform1f(u.uOrthoOn, ORT ? ORT.on : 0); if (ORT) { gl.uniform4f(u.uOG, ORT.x0, ORT.z0, ORT.s, ORT.pad); gl.uniform2f(u.uON, ORT.nx, ORT.nz); } }
   }
@@ -556,6 +637,23 @@ export function createRenderer(canvas) {
       if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       gl.deleteTexture(facTex); facTex = t;
       (this._fi || []).slice(0, L).forEach((f, k) => { FL[k * 4] = f.w; });
+    },
+    // scanned materials: meta = public/tex/mat/manifest.json, albedo/normal image lists in layer order
+    setMaterials(meta, albedo, normal, AS, NS) {
+      const mk = (imgs, S) => {
+        const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.floor(Math.log2(S)) + 1, gl.RGBA8, S, S, imgs.length);
+        imgs.forEach((im, k) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, S, S, 1, gl.RGBA, gl.UNSIGNED_BYTE, im));
+        gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+        if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+        return t;
+      };
+      gl.deleteTexture(matA); gl.deleteTexture(matN);
+      matA = mk(albedo, AS); matN = mk(normal, NS);
+      meta.layers.slice(0, 16).forEach((l, k) => LM.set([l.mean[0] / 255, l.mean[1] / 255, l.mean[2] / 255, l.size], k * 4));
+      matOn = 1;
     },
     setAO(data, nx, nz, x0, z0, d) {
       gl.bindTexture(gl.TEXTURE_2D, aoTex);
@@ -594,6 +692,8 @@ export function createRenderer(canvas) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         env.shadow = { VP: shadow.VP, eye: shadow.eye, strength: shadow.strength };
       }
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, matN);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, matA);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, facTex);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, aoTex);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, orthoTex);
