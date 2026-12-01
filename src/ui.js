@@ -238,7 +238,7 @@ export function createUI(W, ctx) {
     ['V', 'first person'], ['F', 'fly (Space up, C down)'], ['M', 'map, places & share link'], ['E', 'interact (try the statue)'], ['P', 'photo mode (hide the HUD)'], ['H', 'this help']];
   const kl = el('div', 'keys');
   for (const [k, d] of keys) { kl.append(el('kbd', null, k), el('span', null, d)); }
-  helpPane.append(kl, el('p', 'muted small', 'On a phone: left thumb walks, right thumb looks. Every building height, tree and tower is measured from the 2021 USGS LiDAR survey; sidewalks, crosswalks, fences, street trees and lights come from the City of Cambridge survey; names and paths from OpenStreetMap.'));
+  helpPane.append(kl, el('p', 'muted small', 'On a phone: left thumb walks, right thumb looks. Buildings are the City of Cambridge 3D models (photogrammetry, ~10 cm), checked against the 2021 USGS LiDAR survey; ground and roofs carry the 2025 MassGIS aerial photos; sidewalks, crosswalks, fences, street trees and lights come from the City of Cambridge survey; names and paths from OpenStreetMap.'));
   document.body.append(helpPane);
   ui.toggleHelp = (on = helpPane.classList.contains('hidden')) => { closeAll(); helpPane.classList.toggle('hidden', !on); ctx.paused(on); };
   const closeAll = () => { for (const p of [mapPane, setPane, helpPane]) p.classList.add('hidden'); ctx.paused(false); };

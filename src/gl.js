@@ -352,7 +352,9 @@ void main(){
   }
   float d = length(vRel);
   float f = 1.0 - exp(-pow(d*uFogD, 1.6));
-  o = vec4(aces(mix(lit, uFog, clamp(f,0.0,1.0))), 1.0);
+  // aerial perspective: haze glows warmer toward the sun
+  vec3 fogC = uFog + uSunCol * 0.22 * pow(max(dot(normalize(vRel), uSun), 0.0), 6.0) * (1.0 - uNight);
+  o = vec4(aces(mix(lit, fogC, clamp(f,0.0,1.0))), 1.0);
 }`;
 
 // shadow-map depth pass: same vertex shaders, a fragment shader that only honours cut-outs

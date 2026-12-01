@@ -2,13 +2,16 @@
 
 A walkable, measured 1:1 Harvard and Cambridge in the browser: the Yard, Widener, Memorial Church, Memorial Hall, the river Houses, Harvard Square, the Charles and Allston. It is an unofficial fan project and is not affiliated with Harvard University.
 
-**Total download is about 0.87 MB:** 35 KB of gzipped JavaScript, an 835 KB world file and a 4 KB page. Multiplayer adds a further 12 KB, loaded only after you press Play. There is no framework, no Three.js and no textures. For comparison, stanfordsimulator.com ships about 4 MB.
+**Download:** about 85 KB of gzipped JavaScript and a 3.2 MB world file, enough to play. Then 6 MB of aerial photos stream in, half size on phones. Multiplayer adds 14 KB, loaded only after you press Play. There is no framework and no Three.js.
 
 ## What's in the world, and where each piece comes from
 
 | Feature | Count | Source |
 |---|---:|---|
-| Building footprints, names, roof shapes | 3,882 | OpenStreetMap, plus 398 footprints only the City of Cambridge has |
+| **Building geometry** (walls, roofs, dormers, chimneys, towers) | 3,740 meshes, 356k triangles | **City of Cambridge 3D buildings** (CyberCity 3D photogrammetry, ~10 cm), aligned to the LiDAR datum. They replace the generic buildings of 3,476 footprints |
+| Building footprints, names | 3,970 | OpenStreetMap, plus footprints only the City of Cambridge has. They are used for collision, the map, styling, and for Allston (Boston), where the city model stops |
+| **Ground and roof photos** | 30 tiles, 0.45 m/px | **MassGIS 2025 aerial photos**, draped over pavement and roofs; lawns take only their light and dark pattern |
+| Ambient occlusion | 2 m grid | Sky view factor computed from the LiDAR surface |
 | Building **heights**: eave, ridge, roof pitch | 3,758 measured | **USGS 3DEP LiDAR 2021** (building class 6, per footprint) |
 | Stepped buildings: wings, terraces, naves, measured as separate height zones | 88 zones | LiDAR building returns, clustered by height and traced into polygons |
 | Gable ridge direction | per building | LiDAR (which way the roof falls) |
@@ -116,6 +119,8 @@ python3 tools/build_world.py
 What each step does:
 
 1. `tools/fetch_osm.sh` downloads OpenStreetMap through Overpass.
+1. `tools/fetch_city3d.py` then `tools/city3d.py` download the City of Cambridge 3D buildings (I3S scene layer) and convert them to local metres.
+1. `tools/ortho_tex.py` (after `fetch_imagery.py`) cuts the aerial photo tiles in `public/data/ortho/`.
 2. `tools/fetch_cambridge.sh` downloads the City of Cambridge GIS layers.
 3. `tools/fetch_lidar.py` downloads about 390 MB of USGS LiDAR. It uses the Entwine Point Tile index on AWS and fetches only the octree nodes that cover the box.
 4. `tools/fetch_imagery.py` downloads the MassGIS 2025 aerial photos (437 tiles at zoom 18) and resamples them to the same 1 m grid.
@@ -180,7 +185,7 @@ node tests/mp.cjs
 ## Credits and licences
 
 - Map data © OpenStreetMap contributors (ODbL).
-- City of Cambridge GIS open data.
+- City of Cambridge GIS open data, including the 3D buildings (CyberCity 3D for the City of Cambridge, PDDL).
 - USGS 3D Elevation Program LiDAR (public domain).
 - MassGIS 2025 aerial imagery.
 - Weather from Open-Meteo.
