@@ -1,0 +1,362 @@
+[
+ {
+  "building": "Thayer Hall",
+  "faces_deg": 193,
+  "edge": [
+   [
+    38.9,
+    -32.1
+   ],
+   [
+    22.9,
+    -35.8
+   ]
+  ],
+  "edge_length_m": 16.4,
+  "eave_m": 16.5,
+  "file": "thayer-hall-193.webp",
+  "px": [
+   656,
+   660
+  ],
+  "width_m": 16.4,
+  "height_m": 16.5,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Daderot",
+  "licence": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Thayer_Hall_south_(Harvard_University).jpg",
+  "note": "South end elevation (faces Johnston Gate side) incl. central entrance; top = cornice top."
+ },
+ {
+  "building": "Loeb House",
+  "faces_deg": 103,
+  "edge": [
+   [
+    165.2,
+    103.8
+   ],
+   [
+    160.7,
+    123
+   ]
+  ],
+  "edge_length_m": 19.7,
+  "eave_m": 8.5,
+  "file": "loeb-house-103.webp",
+  "px": [
+   788,
+   464
+  ],
+  "width_m": 19.7,
+  "height_m": 11.6,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "ajay_suresh",
+  "licence": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:President%27s_House_(Harvard)_(54940853571).jpg",
+  "note": "Quincy St front incl. portico; hedges cover lowest ~1.2 m; top = cornice (balustrade parapet excluded)."
+ },
+ {
+  "building": "Littauer Center",
+  "faces_deg": 191,
+  "edge": [
+   [
+    -78.2,
+    -208.6
+   ],
+   [
+    -97.3,
+    -212.4
+   ]
+  ],
+  "edge_length_m": 19.5,
+  "eave_m": 13,
+  "file": "littauer-center-190.webp",
+  "px": [
+   780,
+   508
+  ],
+  "width_m": 19.5,
+  "height_m": 12.7,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "ajay_suresh",
+  "licence": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Littauer_Center_Fine_Arts_Library_-_Harvard_University_(54939978652).jpg",
+  "note": "Central portico bay only (pediment above eave excluded); free-standing Ionic columns flattened onto the wall; bottom ~1 m is the front terrace wall/steps."
+ },
+ {
+  "building": "Claverly Hall",
+  "faces_deg": 198,
+  "edge": [
+   [
+    -40.1,
+    286.7
+   ],
+   [
+    -57,
+    281.1
+   ]
+  ],
+  "edge_length_m": 17.8,
+  "eave_m": 19.3,
+  "file": "claverly-hall-198.webp",
+  "px": [
+   712,
+   688
+  ],
+  "width_m": 17.8,
+  "height_m": 19.3,
+  "bottom_m": 2.1,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Daderot",
+  "licence": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Claverly_Hall_-_Harvard_University_-_DSC05337.JPG",
+  "note": "Mt Auburn St front between the two round corner towers (towers not included). Image bottom = ground-floor window sills, 2.1 m above ground (parked cars hid the base); fill below with limestone colour. Fire escape at left."
+ },
+ {
+  "building": "Harvard Coop",
+  "faces_deg": 113,
+  "edge": [
+   [
+    -178,
+    95.1
+   ],
+   [
+    -172.9,
+    83
+   ]
+  ],
+  "edge_length_m": 13.1,
+  "eave_m": 13.5,
+  "file": "harvard-coop-113.webp",
+  "px": [
+   524,
+   540
+  ],
+  "width_m": 13.1,
+  "height_m": 13.5,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "ajay_suresh",
+  "licence": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Harvard_MIT_Cooperative_Society_(54941056578).jpg",
+  "note": "1924 Coop front facing the Harvard Square plaza (5 bays, colonnaded entrance); pediment above the cornice excluded. Includes a street lamp, two flags and a news bin at the base."
+ },
+ {
+  "building": "Mather House Tower",
+  "faces_deg": 190,
+  "edge": [
+   [
+    176.8,
+    727.7
+   ],
+   [
+    154.6,
+    723.6
+   ]
+  ],
+  "edge_length_m": 22.6,
+  "eave_m": 56.5,
+  "file": "mather-house-tower-190.webp",
+  "px": [
+   633,
+   1302
+  ],
+  "width_m": 22.6,
+  "height_m": 56.5,
+  "bottom_m": 10.0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Daderot",
+  "licence": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Mather_House_-_Harvard_University_-_DSC03006.JPG",
+  "note": "River-facing (south) wall of the Mather tower, roof parapet down to ~10 m above ground (trees hid the lower floors). Floors repeat every ~2.66 m (scale set from a floor count in a second photo), so the lowest rows can be repeated downwards to reach the ground; +-5%."
+ },
+ {
+  "building": "Leverett G Tower",
+  "faces_deg": 289,
+  "edge": [
+   [
+    81.4,
+    585.3
+   ],
+   [
+    91.7,
+    555.6
+   ]
+  ],
+  "edge_length_m": 31.4,
+  "eave_m": 31.8,
+  "file": "leverett-g-tower-289.webp",
+  "px": [
+   1005,
+   1018
+  ],
+  "width_m": 31.4,
+  "height_m": 31.8,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": true,
+  "credit": "Daderot",
+  "licence": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:F_and_G_towers,_Leverett_House,_Harvard_University_-_DSC09425.jpg",
+  "note": "Leverett G tower west (courtyard) face, 11 residential floors over a pilotis ground floor. Trees hid floors 1-3; they were patched by copying floors 4-6 (the floor pattern repeats). Small trees remain in front of the pilotis level (bottom 2.3 m). Leverett F tower uses the same design."
+ },
+ {
+  "building": "Gannett House",
+  "faces_deg": 82,
+  "edge": [
+   [
+    -159.4,
+    -260
+   ],
+   [
+    -157.4,
+    -245
+   ]
+  ],
+  "edge_length_m": 15.1,
+  "eave_m": 8.8,
+  "file": "gannett-house-82.webp",
+  "px": [
+   604,
+   296
+  ],
+  "width_m": 15.1,
+  "height_m": 7.8,
+  "bottom_m": 0.4,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Kenneth C. Zirkel",
+  "licence": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Gannett_House_of_Harvard_Law_School.jpg",
+  "note": "Greek Revival portico front (east): image spans the outer column edges and runs from the porch/column bases (~0.4 m up; hedges hid the plinth) to the top of the entablature. The free-standing columns are flattened onto the wall; the pediment above is not included. Orientation (east vs south) inferred from the neighbouring Hemenway Gym in the background."
+ },
+ {
+  "building": "The Harvard Crimson",
+  "faces_deg": 289,
+  "edge": [
+   [
+    50.1,
+    262.4
+   ],
+   [
+    55.4,
+    246.7
+   ]
+  ],
+  "edge_length_m": 16.6,
+  "eave_m": 25.5,
+  "file": "harvard-crimson-289.webp",
+  "px": [
+   664,
+   296
+  ],
+  "width_m": 16.6,
+  "height_m": 8.0,
+  "bottom_m": 0.6,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Beyond My Ken",
+  "licence": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Harvard_Crimson,_14_Plympton_Street,_Cambridge,_Massachusetts.jpg",
+  "note": "14 Plympton St front (2 storeys + central entrance pavilion). Top = cornice top, bottom = top of the granite plinth (~0.6 m). Note building_edges gives eave 25.5 m for this footprint, which looks like LiDAR contamination from a taller neighbour; the real building is ~8 m to the cornice. Low hedges at the right end."
+ },
+ {
+  "building": "Harvard-Yenching Library",
+  "faces_deg": 254,
+  "edge": [
+   [
+    277.2,
+    -333
+   ],
+   [
+    274.9,
+    -341.1
+   ]
+  ],
+  "edge_length_m": 8.4,
+  "eave_m": 10.6,
+  "file": "harvard-yenching-library-255.webp",
+  "px": [
+   432,
+   432
+  ],
+  "width_m": 10.8,
+  "height_m": 10.8,
+  "bottom_m": 0,
+  "tile": true,
+  "apply_to_similar": true,
+  "credit": "ajay_suresh",
+  "licence": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:The_Harvard-Yenching_Library_(54939979297).jpg",
+  "note": "Plain 3-bay section of the Divinity Ave front just south of the entrance, width 10.8 m from brick-course scale (cornice top to grass; balustrade parapet above not included). Arched ground-floor bays with A/C units in windows. Tiles horizontally per 3 bays and stands in for the other plain sections of the front (the entrance bay with stone lions is not included)."
+ },
+ {
+  "building": "Thayer Hall",
+  "faces_deg": 13,
+  "edge": [
+   [
+    37.9,
+    -100.1
+   ],
+   [
+    53.8,
+    -96.4
+   ]
+  ],
+  "edge_length_m": 16.3,
+  "eave_m": 16.5,
+  "file": "thayer-hall-13.webp",
+  "px": [
+   652,
+   660
+  ],
+  "width_m": 16.3,
+  "height_m": 16.5,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": false,
+  "credit": "Another Believer",
+  "licence": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Thayer_Hall,_Cambridge,_Massachusetts_(2019)_-_014.jpg",
+  "note": "North end elevation with central entrance and steps; top = cornice top (the projecting cornice is flattened). Lamp posts just outside the corners are cropped out."
+ },
+ {
+  "building": "Leverett F Tower",
+  "faces_deg": 19,
+  "edge": [
+   [
+    53.3,
+    527.9
+   ],
+   [
+    84.7,
+    538.7
+   ]
+  ],
+  "edge_length_m": 31.4,
+  "eave_m": 31.8,
+  "file": "leverett-g-tower-289.webp",
+  "px": [
+   1005,
+   1018
+  ],
+  "width_m": 31.4,
+  "height_m": 31.8,
+  "bottom_m": 0,
+  "tile": false,
+  "apply_to_similar": true,
+  "credit": "Daderot",
+  "licence": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:F_and_G_towers,_Leverett_House,_Harvard_University_-_DSC09425.jpg",
+  "note": "same design as G Tower; reuses its photo"
+ }
+]

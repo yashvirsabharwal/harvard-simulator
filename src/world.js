@@ -267,7 +267,7 @@ export function buildWorld(W, R, opts = {}) {
   const bName = A['B.name'], bTop = A['B.top'], bCm = A['B.cm'];
   const cmStyle = [], lmBuilt = new Set();   // per-building styling for the city meshes; buildings a landmark module drew
   // rectified facade photos (public/tex/facades/manifest.json): which wall each one shows
-  const FAC = W.facades || [], facByName = new Map(), facadeInfo = FAC.map(f => ({ w: f.width_m, h: f.height_m, tile: !!f.tile, style: 0 }));
+  const FAC = W.facades || [], facByName = new Map(), facadeInfo = FAC.map(f => ({ w: f.width_m, h: f.height_m, b: f.bottom_m || 0, tile: !!f.tile, style: 0 }));
   FAC.forEach((f, k) => { if (!facByName.has(f.building)) facByName.set(f.building, []); facByName.get(f.building).push({ ...f, k }); });
   // wall with outward normal (nx,nz) through (px,pz), length L, spanning ur0..ur1 along r = (nz,-nx) (left->right seen from outside)
   const pickFacade = (bi, nx, nz, px, pz, L, ur0, style) => {
@@ -283,9 +283,9 @@ export function buildWorld(W, R, opts = {}) {
       hit = { k: f.k, u0: Math.min(ax * rx + az * rz, bx * rx + bz * rz), s: 1 }; break;
     }
     if (!hit) for (const f of list) {
-      if (f.apply_to_similar && (f.tile || (L / f.width_m > 0.75 && L / f.width_m < 1.33))) { hit = { k: f.k, u0: ur0, s: f.tile ? 1 : f.width_m / L }; break; }
+      if (f.apply_to_similar && L > 6 && (f.tile || (L / f.width_m > 0.75 && L / f.width_m < 1.33))) { hit = { k: f.k, u0: ur0, s: f.tile ? 1 : f.width_m / L }; break; }
     }
-    if (hit) { facadeInfo[hit.k].style = style; hit.rx = rx; hit.rz = rz; }
+    if (hit) { facadeInfo[hit.k].style = style; facadeInfo[hit.k].hits = (facadeInfo[hit.k].hits || 0) + 1; hit.rx = rx; hit.rz = rz; }
     return hit;
   };
   const lmClaims = [];   // footprints whose hand-made module replaces the generic landmark add-ons
@@ -1120,7 +1120,11 @@ function cityMeshes(A, q, cmStyle, lmBuilt, bCm, H, ST, pal, pickFacade) {
       // photographed wall? r = -tangent runs left->right seen from outside, so its span is (-u1 .. -u0)
       let ph = null;
       if (pickFacade && st.rings && L > 3) {
-        const cx = pl.cx / pl.t.length, cz = pl.cz / pl.t.length, out = !pipPoly(cx + pl.hx * 0.6, cz + pl.hz * 0.6, st.rings);
+        // which side is outside: probe 2.5 m each way (mesh walls can sit a little off the surveyed outline); else face away from the centre
+        const cx = pl.cx / pl.t.length, cz = pl.cz / pl.t.length, R0 = st.rings[0];
+        const fwd = pipPoly(cx + pl.hx * 2.5, cz + pl.hz * 2.5, st.rings), back = pipPoly(cx - pl.hx * 2.5, cz - pl.hz * 2.5, st.rings);
+        let ox = 0, oz = 0; for (let k = 0; k < R0.length; k += 2) { ox += R0[k]; oz += R0[k + 1]; } ox /= R0.length / 2; oz /= R0.length / 2;
+        const out = fwd !== back ? back : (cx - ox) * pl.hx + (cz - oz) * pl.hz > 0;
         ph = out ? pickFacade(bi, pl.hx, pl.hz, cx, cz, L, -pl.u1, st.style) : pickFacade(bi, -pl.hx, -pl.hz, cx, cz, L, pl.u0, st.style);
       }
       if (ph) win[0] = ph.k;

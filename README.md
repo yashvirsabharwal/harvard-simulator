@@ -49,6 +49,7 @@ Features:
 - **Photo mode** (P) hides the interface.
 - **The statue:** walk up to John Harvard and press E.
 - **Trees:** generated 3D trunks and branches with photo-textured leaf clusters (elm, maple, oak, linden, honey locust, pine), three cross-fading levels of detail, light through the leaves, wind, and autumn colour and bare winter branches by species (`src/trees.js`).
+- **Photo facades:** 12 rectified street photos mapped onto their measured walls (Claverly, Littauer, Loeb House, the Coop, Gannett House, the Crimson, Thayer, Yenching, Mather and Leverett towers); walls past a photo fall back to drawn windows.
 - **Materials:** scanned CC0 lawn, asphalt, concrete, brick pavers, granite, gravel, brick and stone walls, slate and clay roofs, with relief (normal) maps; the aerial photo supplies the large-scale colour.
 - **Look:** real-time sun shadows, filmic tone mapping, drifting clouds that follow live cloud cover, a rippling and sun-glinting Charles, and species-shaped trees. Brick, slate, pavers and grass are drawn procedurally in the shader.
 
@@ -193,4 +194,5 @@ node tests/mp.cjs
 - Weather from Open-Meteo.
 - Triangulation by `earcut` (ISC).
 - Material scans: Poly Haven and ambientCG (CC0), see `public/tex/mat/CREDITS.md`.
+- Facade photos (rectified): Daderot (CC0), ajay_suresh and Kenneth C. Zirkel (CC BY 4.0), Another Believer and Beyond My Ken (CC BY-SA 4.0), via Wikimedia Commons; per-file sources in `public/tex/facades/CREDITS.md`.
 - Tree textures: leaves from "Ulmus americana (5101983801).jpg" by Matt Lavin (CC BY-SA 2.0), bark from "Bark of Ulmus americana.jpg" by Downtowngal (CC BY-SA 3.0), via Wikimedia Commons; derived textures under the same licences, see `public/tex/trees/CREDITS.md`.

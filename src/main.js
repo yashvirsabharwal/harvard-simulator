@@ -48,7 +48,7 @@ async function main() {
     R.setFacadeInfo(world.facadeInfo);
     (async () => {
       try {
-        const small = matchMedia('(pointer: coarse)').matches, w = small ? 512 : 1024, h = small ? 256 : 512, v = globalThis.__dataV || 1;
+        const small = matchMedia('(pointer: coarse)').matches, w = small ? 512 : 1024, h = w, v = globalThis.__dataV || 1;
         const imgs = await Promise.all(W.facades.slice(0, 64).map(async f => createImageBitmap(await (await fetch(`tex/facades/${f.file}?v=${v}`)).blob(), { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' })));
         R.setFacades(imgs, w, h);
         for (const im of imgs) im.close && im.close();

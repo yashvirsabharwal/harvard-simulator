@@ -164,7 +164,7 @@ uniform highp sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform vec3 uSha
 uniform highp sampler2DArray uOrtho; uniform vec4 uOG; uniform vec2 uON; uniform float uOrthoOn; uniform float uGroundPass;
 // sky view factor baked from LiDAR (ambient occlusion): uAOG = (x0, z0, width m, depth m)
 uniform sampler2D uAO; uniform vec4 uAOG;
-// rectified facade photos: one layer per photographed wall; uFL[layer] = (width m, height m, tiles?, fallback window style)
+// rectified facade photos: one layer per photographed wall; uFL[layer] = (width m, top m, bottom m, fallback style + 16 if it tiles)
 uniform highp sampler2DArray uFacade; uniform vec4 uFL[64];
 // scanned CC0 materials (albedo + GL normal), uLM[layer] = (mean rgb 0..1, tile size m)
 uniform highp sampler2DArray uMatA; uniform highp sampler2DArray uMatN; uniform vec4 uLM[16]; uniform float uMatOn;
@@ -235,15 +235,16 @@ void main(){
   if (m == 15) {   // photo facade: uv = metres from the photo's left edge / above the ground; vWin = (layer, fh, floors, cols)
     int L = int(vWin.x + 0.5);
     vec4 fl = uFL[L];
-    float u = vUV.x / max(fl.x, 0.01), v = vUV.y / max(fl.y, 0.01);
-    if (fl.x > 0.0 && v >= 0.0 && v <= 1.0 && (fl.z > 0.5 || (u >= 0.0 && u <= 1.0))) {
-      vec3 ph = texture(uFacade, vec3(fl.z > 0.5 ? fract(u) : u, 1.0 - v, float(L))).rgb;
+    float u = vUV.x / max(fl.x, 0.01), v = (vUV.y - fl.z) / max(fl.y - fl.z, 0.01);
+    bool tiles = fl.w >= 15.5;
+    if (fl.x > 0.0 && v >= 0.0 && v <= 1.0 && (tiles || (u >= 0.0 && u <= 1.0))) {
+      vec3 ph = texture(uFacade, vec3(tiles ? fract(u) : u, 1.0 - v, float(L))).rgb;
       c = ph * 1.03;
       float pane = 1.0 - smoothstep(0.07, 0.2, lum(ph));            // dark glass in the photo
       float rnd = h21(floor(vec2(vUV.x / 1.6, vUV.y / 3.2)) + float(L) * 7.13);
       glow = vec3(1.0, 0.78, 0.45) * pane * step(0.55, rnd) * uNight * 0.8;
       spec = 0.2 * pane;
-    } else { m = 1; win = vec4(fl.w, vWin.yzw); }                     // past the photo (or not loaded yet): procedural wall
+    } else { m = 1; win = vec4(mod(fl.w, 16.0), vWin.yzw); }                     // past the photo (or not loaded yet): procedural wall
   }
   if (m == 8) { // see-through railing: vertical bars + top/bottom/mid rails; height comes in vWin.y (dm)
     float top = max(vWin.y/10.0, 0.6), v = vUV.y;
@@ -625,7 +626,7 @@ export function createRenderer(canvas) {
       ORT = { on: 1, x0: meta.x0, z0: meta.z0, s: meta.s, pad: meta.pad, nx: meta.nx, nz: meta.nz };
     },
     // facade layers: info[k] = { w, h, tile, style }; until images arrive each layer falls back to its procedural style
-    setFacadeInfo(info) { info.slice(0, 64).forEach((f, k) => FL.set([0, f.h, f.tile ? 1 : 0, f.style || 0], k * 4)); this._fi = info; },
+    setFacadeInfo(info) { info.slice(0, 64).forEach((f, k) => FL.set([0, f.h, f.b || 0, (f.style || 0) + (f.tile ? 16 : 0)], k * 4)); this._fi = info; },
     setFacades(images, W, H) {
       const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
       const L = Math.min(64, images.length), levels = Math.floor(Math.log2(Math.max(W, H))) + 1;
