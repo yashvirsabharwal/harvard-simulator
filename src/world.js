@@ -640,6 +640,15 @@ export function buildWorld(W, R, opts = {}) {
   };
   inst.trees = buildTrees;
   stats.trees = nT;
+  // [trees.js] per-tree data for src/trees.js: base position on the terrain, height, crown radius, species, hash
+  {
+    const d = { x: new Float32Array(nT), y: new Float32Array(nT), z: new Float32Array(nT), h: new Float32Array(nT), r: new Float32Array(nT), g: new Uint8Array(nT), seed: new Float32Array(nT) };
+    for (let i = 0; i < nT; i++) {
+      const x = tx[i] / 10, z = tz[i] / 10;
+      d.x[i] = x; d.z[i] = z; d.y[i] = H(x, z); d.h[i] = th[i] / 5; d.r[i] = tr[i] / 10; d.g[i] = tg[i]; d.seed[i] = hash(x, z);
+    }
+    inst.treeData = d;
+  }
 
   const pole = new Builder(512);
   pole.cyl(0, 0, 0, 1, 0.09, 0.07, 6, [255, 255, 255], 255);

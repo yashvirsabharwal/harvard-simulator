@@ -678,6 +678,8 @@ export function createRenderer(canvas) {
         gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 3);
         let curP = null;
         for (const it of shadow.items) {
+          // [trees.js] items may draw themselves into the shadow map (src/trees.js drawShadow)
+          if (it.drawShadow) { it.drawShadow({ VP: shadow.VP, eye: shadow.eye }); curP = null; continue; }
           const m = it.mesh;
           if (!m || !m.n) continue;
           const prog = m.inst ? dInst : dWorld;
@@ -714,6 +716,8 @@ export function createRenderer(canvas) {
         if (ps.depth) { gl.enable(gl.DEPTH_TEST); gl.depthMask(true); } else { gl.disable(gl.DEPTH_TEST); gl.depthMask(false); }
         if (ps.add) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); } else gl.disable(gl.BLEND);
         for (const it of ps.items) {
+          // [trees.js] items may draw themselves (src/trees.js draw); they get the shadow map texture too
+          if (it.draw) { it.draw({ VP, cam: cam.pos, dir: cam.dir, fov: cam.fov, env, shadow: env.shadow && { ...env.shadow, tex: SM.tex } }); cur = null; continue; }
           const m = it.mesh;
           if (!m || !m.n || it.hidden) continue;
           const prog = m.inst ? inst : world;

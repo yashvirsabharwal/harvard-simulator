@@ -5,6 +5,7 @@ import { createPhysics } from './physics.js';
 import { createPlayer, createAvatar, avatarItems, MOVE_DEFAULTS } from './player.js';
 import { createEnv, createPrecip, bostonParts } from './env.js';
 import { createUI, createTitle, store } from './ui.js';
+import { createTrees } from './trees.js';   // [trees.js]
 
 const bar = document.getElementById('bar'), note = document.getElementById('note');
 const say = m => { note.textContent = m; note.classList.add('on'); };
@@ -88,12 +89,17 @@ async function main() {
 
   // trees follow the real season unless the player picks one
   let seasonMode = store.get('season', 2), trees = [];   // summer by default; 'live' follows the date
+  // [trees.js] photo-textured trees; the old instanced crowns are drawn only until its textures have loaded
+  const Trees = createTrees(R.gl, { base: 'tex/trees/', quality: store.get('quality', matchMedia('(pointer: coarse)').matches ? 0 : 1) });
+  Trees.setInstances(world.inst.treeData);
+  Trees.loading.catch(e => console.warn(e));
   const applySeason = () => {
     const p = bostonParts();
     const s = seasonMode === 'live' ? seasonFor(new Date(p.y, p.mo, p.d)) : seasonMode;
     env.leafy = s !== 0;
     for (const g of trees) for (const m of g.meshes) if (m) R.drop(m);
     trees = world.inst.trees(s);
+    Trees.setSeason(s);   // [trees.js]
   };
   applySeason();
 
@@ -145,7 +151,7 @@ async function main() {
     paused: v => { paused = v; if (v && document.pointerLockElement) document.exitPointerLock(); },
     playing: () => playing,
     setSeason: v => { seasonMode = v; store.set('season', v); applySeason(); },
-    setQuality: v => { quality = v; store.set('quality', v); resize(); },
+    setQuality: v => { quality = v; store.set('quality', v); resize(); Trees.setQuality(v); },   // [trees.js]
     setMove: (k, v) => { cfg[k] = v; const o = {}; for (const key in cfg) if (cfg[key] !== MOVE_DEFAULTS[key]) o[key] = cfg[key]; store.set('move', o); },
     resetMove: () => { Object.assign(cfg, MOVE_DEFAULTS); store.set('move', {}); },
     setName: n => { store.set('name', n); net?.setName(n); },
@@ -230,7 +236,8 @@ async function main() {
     for (const layer of world.ground) for (const tile of layer) { total++; if (vis(tile, D.city)) { ground.push(tile); drawn++; } }
     const items3d = [];
     for (const tile of world.static) { total++; if (vis(tile, D.city)) { items3d.push(tile); drawn++; } }
-    for (const g of trees) if (vis(g, D.trees)) for (const mm of g.meshes) if (mm) items3d.push({ mesh: mm });
+    if (Trees.ready()) items3d.push({ draw: f => Trees.draw(f) });   // [trees.js]
+    else for (const g of trees) if (vis(g, D.trees)) for (const mm of g.meshes) if (mm) items3d.push({ mesh: mm });
     items3d.push({ mesh: world.inst.poles }, { mesh: world.inst.lamps });
     if (playing && !cam.fp) items3d.push(...avatarItems(avatar, player));
     if (net) for (const p of net.peers.values()) {
@@ -250,7 +257,8 @@ async function main() {
       const items = [];
       const near = t => boxDist(t.min, t.max, [cx, 0, cz]) < Rr + 30;
       for (const tile of world.static) if (near(tile)) items.push(tile);
-      for (const g of trees) if (near(g)) for (const mm of g.meshes) if (mm) items.push({ mesh: mm });
+      if (Trees.ready()) items.push({ drawShadow: f => Trees.drawShadow({ ...f, center: ctr, radius: Rr, env }) });   // [trees.js]
+      else for (const g of trees) if (near(g)) for (const mm of g.meshes) if (mm) items.push({ mesh: mm });
       for (const it of items3d) if (it.model) items.push(it);
       shadow = { items, VP: sVP, eye, size: N, strength: Math.min(1, (sunUp - 0.08) * 8) * (1 - env.cloud * 0.6) };
     }
@@ -265,7 +273,7 @@ async function main() {
     fps = fps * 0.95 + (1 / Math.max(dt, 1e-3)) * 0.05;
   }
   requestAnimationFrame(frame);
-  window.hs = { W, world, player, env, ctx, physics, stat, get fps() { return fps; }, get net() { return net; } };
+  window.hs = { W, world, player, env, ctx, physics, stat, trees: Trees, get fps() { return fps; }, get net() { return net; } };
 }
 
 main().catch(e => { console.error(e); say('Could not start: ' + (e.message || e) + '. Try a recent Chrome, Safari or Firefox.'); });
